@@ -1,5 +1,5 @@
 # Render Blueprint: one free web service that runs the online server (server.py).
-# It also serves the game itself, so its address is enough to play.
+# The game itself is on GitHub Pages (SITE_URL): this server's front page sends visitors there.
 # Free services fall asleep after about 15 quiet minutes; the game wakes them up (that takes up to a minute).
 services:
   - type: web
@@ -9,3 +9,6 @@ services:
     buildCommand: pip install -r requirements.txt
     startCommand: python server.py
     healthCheckPath: /health
+    envVars:
+      - key: SITE_URL
+        value: https://mladiburneraccount.github.io/textscape/

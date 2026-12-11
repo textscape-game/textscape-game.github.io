@@ -26,6 +26,10 @@ Options (each also works as an environment variable, which is how Render passes 
     --trust-proxy   TRUST_PROXY=1   take players' addresses from X-Forwarded-For (the last entry),
                                     for a proxy that adds itself last. Not right for Render: there the
                                     last entry is Render's own internal address.
+    --site URL      SITE_URL=URL    the game's own website (e.g. its GitHub Pages address): the server's
+                                    front page then sends visitors there (with ?room= links intact),
+                                    so there is one place to play. Rooms, /health and /rooms work as
+                                    before. Default: the server shows the game itself.
 Ctrl+C stops it.
 """
 import argparse
@@ -75,6 +79,7 @@ allowed_origins = None          # None = any page may connect
 trust_proxy = False             # take addresses from X-Forwarded-For
 ip_header = ''                  # take addresses from this header ('' = don't)
 ip_header_seen = None           # logged once: was ip_header there? (never the address itself)
+site_url = ''                   # the front page redirects here ('' = serve the game)
 
 
 def log(text):
@@ -477,6 +482,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.small(b'ok\n', 'text/plain; charset=utf-8', head)
         if path == '/rooms':                # the public games list
             return self.small(json.dumps(public_rooms()).encode('utf-8'), 'application/json', head)
+        if path in ('/', '/index.html') and site_url:
+            return self.to_site(head)
         if path == '/':
             path = '/index.html'
         if not STATIC.match(path):          # only the game's own files: nothing else in this folder
@@ -484,6 +491,15 @@ class Handler(SimpleHTTPRequestHandler):
             return None
         self.path = path
         return super().do_HEAD() if head else super().do_GET()
+
+    def to_site(self, head):
+        """The game lives on its own website: send the visitor there, keeping ?room=CODE."""
+        query = self.path.split('?', 1)[1] if '?' in self.path else ''
+        target = site_url + ('?' + query if query else '')
+        self.send_response(302)
+        self.send_header('Location', target)
+        self.send_header('Content-Length', '0')
+        self.end_headers()
 
     def small(self, body, ctype, head):
         self.send_response(200)
@@ -536,7 +552,7 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 def main():
-    global allowed_origins, trust_proxy, ip_header
+    global allowed_origins, trust_proxy, ip_header, site_url
     ap = argparse.ArgumentParser(description='Textscape online server (multiplayer rooms).')
     ap.add_argument('--port', type=int, default=int(os.environ.get('PORT') or 7878), help='port (default 7878, or $PORT)')
     ap.add_argument('--bind', default=os.environ.get('BIND') or '0.0.0.0', help='address to listen on (default: all)')
@@ -547,11 +563,17 @@ def main():
                     help="take players' addresses from this header (default on Render: CF-Connecting-IP)")
     ap.add_argument('--trust-proxy', action='store_true',
                     help="take players' addresses from the last X-Forwarded-For entry (or TRUST_PROXY=1)")
+    ap.add_argument('--site', default=os.environ.get('SITE_URL') or '',
+                    help="the game's own website: the front page sends visitors there (or SITE_URL)")
     args = ap.parse_args()
     if args.origins.strip():
         allowed_origins = {o.strip().rstrip('/') for o in args.origins.split(',') if o.strip()}
     ip_header = '' if args.ip_header.strip().lower() in ('', 'none') else args.ip_header.strip()
     trust_proxy = args.trust_proxy or os.environ.get('TRUST_PROXY', '') == '1'
+    site_url = args.site.strip()
+    if site_url and not re.match(r'^https?://[^\s?#]+$', site_url):
+        print('--site / SITE_URL must be a web address like https://you.github.io/game/ (no ? or #)')
+        return 1
 
     ThreadingHTTPServer.daemon_threads = True
     try:
@@ -563,7 +585,8 @@ def main():
     threading.Thread(target=keepalive, daemon=True).start()
     log('Textscape server running on port %d' % args.port)
     if not os.environ.get('RENDER'):
-        print('  Play on this computer: http://localhost:%d' % args.port)
+        print('  Play on this computer: http://localhost:%d' % args.port +
+              ('  (sends you to %s)' % site_url if site_url else ''))
         if allowed_origins:
             print('  Pages allowed to connect: ' + ', '.join(sorted(allowed_origins)))
         print('  Ctrl+C stops it.', flush=True)

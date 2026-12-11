@@ -8,10 +8,11 @@ G.CFG = {
   STORE_PREFIX: 'textscape.',
   OLD_STORE_PREFIX: 'glyphdash.',   // the game's old name: saves under it are copied over once
 
-  // Online server for multiplayer (server.py on Render), e.g. 'https://textscape.onrender.com'.
-  // Empty: use the server the page itself came from (when opened over http/https).
+  // Online server for multiplayer (server.py on Render), for the game on GitHub Pages or opened
+  // from a file. A page served by server.py itself (e.g. http://localhost:7878) uses that server.
+  // Empty: no online server, games go peer-to-peer.
   // A ?server=... in the page address overrides this (handy for testing).
-  NET_SERVER: '',
+  NET_SERVER: 'https://textscape.onrender.com',
 
   // Peer-to-peer games (js/p2p.js), used when there is no online server or it can't be reached.
   // A free public matchmaker (PeerJS's, no account) introduces the players; the game then goes

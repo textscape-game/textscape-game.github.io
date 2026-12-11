@@ -59,10 +59,15 @@ G.Net = (function () {
   };
 
   // ---------- where the server is ----------
-  // ?server=... in the page address, else CFG.NET_SERVER, else the site the page came from, if
-  // that site is a Textscape server (a page on a plain web host has none: games go peer-to-peer).
+  // ?server=... in the page address, else the site the page came from if that site is a Textscape
+  // server (server.py on this computer or at school), else CFG.NET_SERVER (the game on GitHub Pages
+  // uses the one on Render). With none of them, games go peer-to-peer.
   const fromSite = /^https?:$/.test(location.protocol);
   let siteServer = null;            // does the page's own site run server.py? null: not known yet
+  const siteAsked = performance.now();
+  // Connect only once that's known (it takes milliseconds; give up waiting after 3 s), so an
+  // invite link opened from server.py's own page joins that server, not CFG.NET_SERVER.
+  const siteKnown = () => !fromSite || siteServer !== null || !!G.devParam('server') || performance.now() - siteAsked > 3000;
   const isServer = (r) => (r.ok ? r.text() : Promise.resolve('')).then((t) => /^ok/.test(t));   // /health says "ok"
   if (fromSite) {
     try {
@@ -72,7 +77,9 @@ G.Net = (function () {
   }
   function server() {
     let s = G.devParam('server');   // (testing only: see G.devParam)
-    s = String(s || CFG.NET_SERVER || (fromSite && siteServer !== false ? location.origin : '')).trim().replace(/\/+$/, '');
+    // (until the site's own /health has answered, siteServer is null: then NET_SERVER goes first)
+    s = String(s || (fromSite && siteServer === true ? location.origin : '') || CFG.NET_SERVER ||
+      (fromSite && siteServer === null ? location.origin : '')).trim().replace(/\/+$/, '');
     if (!s) return '';
     if (!/^[a-z]+:\/\//i.test(s)) s = (/^(localhost|127\.|10\.|192\.168\.)/.test(s) ? 'http://' : 'https://') + s;
     return s.replace(/^ws(s?):/i, 'http$1:');
@@ -136,6 +143,7 @@ G.Net = (function () {
   function openSocket() {
     let sock;
     if (mode === 'p2p') sock = G.P2P.open(p2pWhat());
+    else if (!siteKnown()) { tryAt = now() + 0.05; return; }   // tick() tries again in a moment
     else {
       try { sock = new WebSocket(wsUrl(server())); } catch (e) { stop('That server address does not look right: ' + server()); return; }
     }
@@ -416,7 +424,7 @@ G.Net = (function () {
         if (was) say('could not get back into the game', K.warn);
         return;
       }
-      if (status === 'connecting' && mode === 'server' && !probe.busy && t >= probe.next) probeServer();
+      if (status === 'connecting' && mode === 'server' && !probe.busy && t >= probe.next && siteKnown()) probeServer();
       if (status !== 'off' && !ws && t >= tryAt) openSocket();
       return;
     }
