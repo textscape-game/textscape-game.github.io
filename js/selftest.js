@@ -293,6 +293,7 @@ G.SelfTest = (function () {
   const scene = {
     enter(arg) {
       this.back = arg.back || 'title';
+      this.optionsBack = arg.optionsBack || 'title';   // where the Options screen we came from goes back to
       this.results = run();
       const pass = this.results.filter(r => r.pass).length;
       const summary = 'SELFTEST ' + pass + '/' + this.results.length + (pass === this.results.length ? ' PASS' : ' FAIL');
@@ -303,7 +304,7 @@ G.SelfTest = (function () {
     },
     update() {
       const inp = G.Input.state;
-      if (inp.hit.back || inp.hit.confirm) G.Game.setScene(this.back === 'options' ? 'options' : 'title', { back: 'title' });
+      if (inp.hit.back || inp.hit.confirm) G.Game.setScene(this.back === 'options' ? 'options' : 'title', { back: this.optionsBack });
     },
     draw() {
       const R = G.Render, K = CFG.COLORS;

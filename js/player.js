@@ -6,7 +6,7 @@
   const C = G.CFG.CELL;
   const P = G.CFG.P;
   const approach = G.approach;
-  const overlap = (a, b, c, d, e, f, g, h) => G.Physics.overlap(a, b, c, d, e, f, g, h);
+  const overlap = G.Physics.overlap;   // (level.js, loaded before this file)
 
   class Player {
     constructor(x, y) {

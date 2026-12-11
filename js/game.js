@@ -357,8 +357,7 @@ G.Game = (function () {
   }
 
   function boot() {
-    G.Settings = Object.assign({}, G.DEFAULT_SETTINGS, G.Store.get('settings', {}) || {});
-    for (const k of ['color', 'dashColor']) G.Settings[k] = G.hexColor(G.Settings[k]) || G.DEFAULT_SETTINGS[k];
+    G.loadSettings();
     G.Binds.load();
     G.Render.init(document.getElementById('screen'));
     G.builtinProblems = [];
@@ -371,7 +370,7 @@ G.Game = (function () {
     const q = new URLSearchParams(location.search);
     if (q.has('selftest')) {
       setScene('selftest');
-    } else if (q.has('room') && scenes.multi) {
+    } else if (q.has('room') && !q.has('level') && scenes.multi) {
       setScene('multi', { back: 'title', join: q.get('room') });   // an invite link: join that game
     } else if (q.has('level')) {
       const li = G.clamp(parseInt(q.get('level'), 10) || 0, 0, G.TEST_LEVELS.length - 1);

@@ -5,7 +5,7 @@ G.Objects = (function () {
   const C = G.CFG.CELL;
   const K = G.CFG.COLORS;
   const O = G.CFG.OBJ;
-  const overlap = (...a) => G.Physics.overlap(...a);
+  const overlap = G.Physics.overlap;   // (level.js, loaded before this file)
   const alive = (p) => p && p.state !== 'dead';
 
   function crystal(cx, cy) {

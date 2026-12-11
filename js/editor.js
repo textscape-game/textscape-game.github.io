@@ -6,7 +6,7 @@ G.Editor = (function () {
   const E = {
     level: null, ri: 0, grid: null, camX: 0, camY: 0, brush: '#',
     undo: [], redo: [], msg: '', msgT: 0, msgErr: false, help: false,
-    mouse: { col: -1, row: -1 }, drag: null, delArm: 0, t: 0,
+    mouse: { col: -1, row: -1 }, drag: null, delArm: 0,
   };
   const R = () => G.Render;
 
@@ -160,15 +160,9 @@ G.Editor = (function () {
   }
   function slug(s) { return (s || 'level').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'level'; }
   function exportJson() {
-    const text = JSON.stringify(plainLevel(), null, 2);
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
-    a.download = slug(E.level.name) + '.json';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-    flash('Exported ' + a.download + '.');
+    const name = slug(E.level.name) + '.json';
+    G.UI.download(name, JSON.stringify(plainLevel(), null, 2));
+    flash('Exported ' + name + '.');
   }
   // Turn untrusted level data (an imported file, or a level shared in multiplayer) into a clean level.
   function sanitize(d) {
@@ -190,23 +184,16 @@ G.Editor = (function () {
     return { name: String(d.name || 'Imported level').slice(0, 40), rooms };
   }
   function importJson() {
-    const inp = document.getElementById('importFile');
-    inp.value = '';
-    inp.onchange = () => {
-      const f = inp.files && inp.files[0];
-      if (!f) return;
-      f.text().then((txt) => {
-        try {
-          const d = sanitize(JSON.parse(txt));
-          const lvl = G.Custom.create(d, d.name);
-          openLevel(lvl.id, 0);
-          flash('Imported "' + lvl.name + '" as a new level.');
-        } catch (e) {
-          flash('Import failed: ' + e.message, true);
-        }
-      });
-    };
-    inp.click();
+    G.UI.pickFile((txt) => {
+      try {
+        const d = sanitize(JSON.parse(txt));
+        const lvl = G.Custom.create(d, d.name);
+        openLevel(lvl.id, 0);
+        flash('Imported "' + lvl.name + '" as a new level.');
+      } catch (e) {
+        flash('Import failed: ' + e.message, true);
+      }
+    });
   }
   function copyJs() {
     const text = 'G.TEST_LEVELS.push(' + JSON.stringify(plainLevel(), null, 2) + ');\n';
@@ -217,12 +204,6 @@ G.Editor = (function () {
       fallback();
     }
   }
-  function ask(label, value) {
-    const v = window.prompt(label, value || '');
-    G.Input.clear();
-    return v;
-  }
-
   // ---------- playtest ----------
   function playtest(fromMouse) {
     save();
@@ -313,21 +294,21 @@ G.Editor = (function () {
       case 'KeyE': exportJson(); return;
       case 'KeyI': importJson(); return;
       case 'KeyC': copyJs(); return;
-      case 'KeyR': {
-        const n = ask('Room name:', room().name);
-        if (n != null) { pushUndo(); room().name = n.slice(0, 40); save(); }
+      // names are typed into the game's text box (every key goes to it until Enter or Esc)
+      case 'KeyR':
+        G.UI.ask('Room name:', room().name || '', 40, (n) => {
+          if (n != null) { pushUndo(); room().name = n; save(); }
+        });
         return;
-      }
-      case 'KeyL': {
-        const n = ask('Level name:', E.level.name);
-        if (n != null && n.trim()) { E.level.name = n.trim().slice(0, 40); save(); }
+      case 'KeyL':
+        G.UI.ask('Level name:', E.level.name, 40, (n) => {
+          if (n) { E.level.name = n; save(); }
+        });
         return;
-      }
     }
   }
 
   function update() {
-    E.t += CFG.DT;
     if (E.msgT > 0) E.msgT -= CFG.DT;
     if (E.delArm > 0) E.delArm -= CFG.DT;
     for (const ev of G.Input.state.events) handleKey(ev);
@@ -339,7 +320,7 @@ G.Editor = (function () {
     return col >= 1 && i >= 0 && i < G.PALETTE.length ? i : -1;
   }
   function onMouseDown(e) {
-    if (G.Game.scene !== 'editor' || G.UI.modalOpen) return;
+    if (G.Game.scene !== 'editor' || G.UI.modalOpen || G.UI.asking()) return;
     e.preventDefault();
     E.mouse = G.Render.eventCell(e);
     if (E.help) { E.help = false; return; }
@@ -403,18 +384,13 @@ G.Editor = (function () {
   });
 
   // ---------- drawing ----------
-  const NAMES = {
-    ' ': 'eraser', '#': 'wall', '^': 'spike up', 'v': 'spike down', '<': 'spike left', '>': 'spike rt',
-    '-': 'platform', '%': 'crumble', '+': 'crystal', 'T': 'spring', '*': 'collect', '@': 'spawn',
-  };
+  // how a brush looks in the palette and under the mouse (the eraser is an x)
   function brushLook(ch) {
-    if (ch === '#') return ['#', K.wall];
-    if (ch === ' ') return ['x', K.textDim];
-    return R().tileLook([[ch]], 1, 1, 0, 0, ch) || [ch, K.text];
+    return ch === ' ' ? ['x', K.textDim] : [ch, G.TILES[ch].color];
   }
   function draw() {
     const r = R();
-    r.drawEditorGrid(E.grid, E.camX, E.camY, E.t);
+    r.drawEditorGrid(E.grid, E.camX, E.camY);
     // overlay: rectangle preview / hover
     const c = mouseCell();
     const drawCellOverlay = (cx, cy, ch, alpha) => {
@@ -465,8 +441,7 @@ G.Editor = (function () {
       const look = brushLook(ch);
       r.glyphPx(look[0], look[1], (col + 1) * r.cw, pr * r.ch);
     });
-    const name = NAMES[E.brush] || (G.TILES[E.brush] && G.TILES[E.brush].name) || '';
-    r.text(1 + G.PALETTE.length * 3 + 1, pr, name.slice(0, 10), K.text);
+    r.text(1 + G.PALETTE.length * 3 + 1, pr, G.TILES[E.brush].name.slice(0, 10), K.text);
     r.textRight(COLS - 1, pr, 'H help', K.accent);
 
     if (E.help) drawHelp();

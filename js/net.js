@@ -4,7 +4,8 @@
 //  - a room on the online server (server.py, hosted on Render): 4-character codes, public or
 //    private; or
 //  - peer-to-peer (js/p2p.js): the host's own browser is the room. 5-character codes, joined by
-//    code or link only. Used when there is no online server, or it can't be reached.
+//    code or link only. The host picks it on the Host row (it's never switched to by itself);
+//    with no online server it is the only kind.
 // Every game runs its own physics and only shares where its player is, so other players are
 // "ghosts": you see them in your room but can't touch them.
 G.Net = (function () {
@@ -28,7 +29,8 @@ G.Net = (function () {
   const NOPE = {
     'no-room': (code) => 'There is no game with the code ' + code + '. Check the code?',
     full: () => 'That game is full.',
-    busy: () => (mode === 'p2p' ? 'Could not start a game right now. Try again.' : 'The server is full right now. Try again in a bit.'),
+    busy: () => (mode === 'p2p' ? 'Could not start a game right now. Try again.'
+      : 'The server is full right now. Try again in a bit' + (offerP2P() ? ', or host peer-to-peer.' : '.')),
     old: () => (mode === 'p2p' ? 'The host has a different version of the game. Reload the page, both of you.'
       : 'The server runs a newer version of the game. Reload the page.'),
     blocked: () => 'Found the game, but could not connect to its host. This network may block peer-to-peer games.',
@@ -97,16 +99,26 @@ G.Net = (function () {
     try { fetch(base + '/health', { mode: 'no-cors', cache: 'no-store' }).catch(() => {}); } catch (e) { /* ignore */ }
   }
 
-  // ---------- settings: name, public/private (your color is in Options) ----------
+  // ---------- settings: name, what kind of game Host makes (your color is in Options) ----------
   function conf() {
     if (!cfg) {
       const s = G.Store.get('net', {}) || {};
-      cfg = { name: cleanName(s.name) || 'player' + Math.floor(10 + Math.random() * 90), public: s.public === true };
+      cfg = { name: cleanName(s.name) || 'player' + Math.floor(10 + Math.random() * 90), public: s.public === true, p2p: s.p2p === true };
       saveConf();             // keep the random name from now on
     }
     return cfg;
   }
-  function saveConf() { G.Store.set('net', { name: cfg.name, public: cfg.public }); }
+  function saveConf() { G.Store.set('net', { name: cfg.name, public: cfg.public, p2p: cfg.p2p }); }
+  // Host makes a 'private' or 'public' game on the online server, or a 'p2p' one (peer-to-peer).
+  // With no online server, every game is peer-to-peer whatever this says.
+  const HOST_KINDS = ['private', 'public', 'p2p'];
+  function hostKind() { const c = conf(); return c.p2p ? 'p2p' : c.public ? 'public' : 'private'; }
+  function setHostKind(k) {
+    if (!HOST_KINDS.includes(k)) return;
+    const c = conf();
+    c.public = k === 'public'; c.p2p = k === 'p2p';
+    saveConf();
+  }
   function myColor() { return G.hexColor(G.Settings && G.Settings.color) || K.player; }
   function sendLook() { send({ t: 'hello', v: PROTOCOL, name: conf().name, color: myColor() }); }
   function setName(n) {
@@ -116,12 +128,12 @@ G.Net = (function () {
     if (status === 'on') sendLook();
     return true;
   }
-  function setPublic(v) { conf().public = !!v; saveConf(); }
+  function setPublic(v) { setHostKind(v ? 'public' : 'private'); }
   function lookChanged() { if (status === 'on') sendLook(); }    // Options changed your color
 
   // ---------- connection ----------
   const p2pOk = () => !!(G.P2P && G.P2P.supported);
-  function host(pub) { begin({ host: true, public: !!pub }); }
+  function host(pub, p2p) { begin({ host: true, public: !!pub, p2p: !!p2p }); }
   function join(code) {
     const c = cleanCode(code);
     if (!c) { error = 'A room code is 4 or 5 letters or digits, like KQ7X.'; return false; }
@@ -131,14 +143,14 @@ G.Net = (function () {
   }
   function begin(w) {
     stop('');                       // leave whatever game we were in
-    // Hosting: on the online server if there is one, else peer-to-peer. Joining: the code's
-    // length says which kind of game it is.
+    // Hosting: peer-to-peer if the host picked it or there is no online server, else on the
+    // server. Joining: the code's length says which kind of game it is.
     const p2pCode = !!(w.code && G.P2P && G.P2P.isCode(w.code));
     if (w.code && !p2pCode && !server()) {
       error = 'Codes with 4 characters are games on the online server, and there is none here. Peer-to-peer codes have 5.';
       return;
     }
-    mode = (w.host ? !server() : p2pCode) ? 'p2p' : 'server';
+    mode = (w.host ? w.p2p || !server() : p2pCode) ? 'p2p' : 'server';
     if (mode === 'p2p' && !p2pOk()) { error = 'This browser cannot do peer-to-peer games.'; return; }
     want = w;
     status = 'connecting'; tryStart = now(); tryAt = 0;
@@ -195,19 +207,13 @@ G.Net = (function () {
     if (want && want.host) return { host: true, name: conf().name };
     return { code: want ? want.code : '' };
   }
+  // Hosting on the online server, and it can't take the game? Then the message suggests peer-to-peer.
+  // (It never switches by itself: the host picks peer-to-peer on the Host row.)
+  const offerP2P = () => mode === 'server' && status === 'connecting' && !!(want && want.host) && p2pOk();
   function unreachable() {
-    if (mode === 'server' && want && want.host && p2pOk()) { toP2P("can't reach the online server - going peer-to-peer"); return; }
     stop(mode === 'p2p' ? 'Could not reach the peer-to-peer matchmaker. This network may block it.'
-      : 'Could not reach the online server. This network may block it, or it is down.');
-  }
-  // hosting, and the online server can't take the game: host it peer-to-peer instead
-  function toP2P(why) {
-    const s = ws;
-    ws = null;
-    if (s) { try { s.close(); } catch (e) { /* ignore */ } }
-    mode = 'p2p'; tryStart = now(); tryAt = 0;   // tick() opens it
-    newAttempt();
-    say(why, K.warn);
+      : offerP2P() ? "Can't reach the online server (blocked or down). Host peer-to-peer instead: left/right on Host."
+        : 'Could not reach the online server. This network may block it, or it is down.');
   }
   function helloMsg() {
     const m = { t: 'hello', v: PROTOCOL, name: conf().name, color: myColor() };
@@ -261,10 +267,6 @@ G.Net = (function () {
         break;
       }
       case 'nope': {
-        if (m.why === 'busy' && mode === 'server' && status === 'connecting' && want && want.host && p2pOk()) {
-          toP2P('the online server is full - going peer-to-peer');
-          break;
-        }
         const code = want && want.code ? want.code : room ? room.code : '';
         const was = status === 'reconnecting';
         stop((NOPE[m.why] || (() => 'The server said no (' + cleanText(m.why, 20) + ').'))(code));
@@ -493,10 +495,10 @@ G.Net = (function () {
     if (status === 'connecting' || status === 'reconnecting') {
       if (t - tryStart > GIVE_UP) {
         const was = status === 'reconnecting';
-        if (!was && mode === 'server' && want && want.host && p2pOk()) { toP2P('the server is not answering - going peer-to-peer'); return; }
         stop(was ? 'Lost the connection to the game.'
           : mode === 'p2p' ? 'Could not connect. Check the internet connection, or try again later.'
-            : 'Could not reach the online server. Check the internet connection, or try again later.');
+            : offerP2P() ? 'The online server is not answering. Try again later, or host peer-to-peer.'
+              : 'Could not reach the online server. Check the internet connection, or try again later.');
         if (was) say('could not get back into the game', K.warn);
         return;
       }
@@ -634,7 +636,7 @@ G.Net = (function () {
   }
 
   return {
-    conf, setName, setPublic, lookChanged, myColor, host, join, leave, tick, othersIn, levelKey,
+    conf, setName, setPublic, hostKind, setHostKind, p2pOk, lookChanged, myColor, host, join, leave, tick, othersIn, levelKey,
     event, chatPrompt, goTo, where, say, drawFeed, drawHud, statusText, mute, isMuted, recordFx,
     isHost: (p) => !!(room && room.p2p && p && p.id === 1),    // peer-to-peer: the host always has id 1
     server, refreshGames, gamesText, inviteLink, copyInvite,
@@ -659,6 +661,8 @@ G.Net = (function () {
   const N = G.Net;
   const R = () => G.Render;
   const COL_L = 8, COL_V = 27, TOP = 3, STATUS_ROW = 7, LIST_HEAD = 10, LIST_TOP = 11, LIST_ROWS = 5, IP_ROW = 16, BACK_ROW = 17;
+  // what Host makes, as left/right on its row switches it (see G.Net.hostKind)
+  const KINDS = ['private', 'public', 'p2p'], KIND_LABEL = { private: 'private', public: 'public', p2p: 'peer-to-peer' };
   // split a line at spaces so it fits in w columns
   function wrap(s, w) {
     const out = [];
@@ -687,7 +691,7 @@ G.Net = (function () {
     },
     flash(m) { this.msg = m; this.msgT = 3.5; },
     items() {
-      const c = N.conf(), st = N.status;
+      const st = N.status;
       const list = [{ key: 'name', label: 'Your name', action: () => this.editName() }];
       if (N.inGame) {
         if (N.inviteLink()) list.push({ key: 'invite', label: 'Copy invite link', action: () => N.copyInvite() });
@@ -696,7 +700,14 @@ G.Net = (function () {
       } else {
         if (st === 'connecting') list.push({ key: 'cancel', label: 'Cancel', action: () => N.leave() });
         else if (!N.server()) list.push({ key: 'host', label: 'Host a game', action: () => N.host(false) });   // peer-to-peer: code or link only
-        else list.push({ key: 'host', label: 'Host a game', toggle: c.public ? 'public' : 'private', change: () => N.setPublic(!c.public), action: () => N.host(c.public) });
+        else {
+          // a private or public game on the online server, or a peer-to-peer one (if this browser can)
+          const kinds = N.p2pOk() ? KINDS : KINDS.slice(0, 2);
+          const i = Math.max(0, kinds.indexOf(N.hostKind())), k = kinds[i];
+          list.push({ key: 'host', label: 'Host a game', toggle: KIND_LABEL[k],
+            change: (d) => N.setHostKind(kinds[(i + d + kinds.length) % kinds.length]),
+            action: () => N.host(k === 'public', k === 'p2p') });
+        }
         list.push({ key: 'join', label: 'Join with a code', action: () => this.askCode() });
         for (const g of N.games) list.push({ key: 'g' + g.code, game: g, action: () => N.join(g.code) });
       }
@@ -767,7 +778,7 @@ G.Net = (function () {
           r.text(COL_V, y, c.name, K.text);
           r.text(COL_V + c.name.length + 2, y, '@', N.myColor());
         }
-        if (it.toggle) r.text(COL_V, y, '< ' + it.toggle.padEnd(7) + ' >', sel ? K.text : K.textDim);
+        if (it.toggle) r.text(COL_V, y, '< ' + it.toggle.padEnd(12) + ' >', sel ? K.text : K.textDim);
       }
 
       // status: what is going on, or why it didn't work
@@ -804,15 +815,17 @@ G.Net = (function () {
           r.textRight(COLS - 4, y, g.n + '/' + N.gamesMax, sel ? K.text : K.textDim);
         });
       }
-      // peer-to-peer games connect the players' browsers directly, so they can see each other's address
-      if (st === 'off' ? !N.server() : N.mode === 'p2p') r.textCenter(IP_ROW, "peer-to-peer: players can see each other's IP address", K.textDim);
+      // peer-to-peer games connect the players' browsers directly, so they can see each other's
+      // address: say so while peer-to-peer is what Host would make, and in a peer-to-peer game
+      const p2pNext = !N.server() || (N.hostKind() === 'p2p' && N.p2pOk());
+      if (st === 'off' ? p2pNext : N.mode === 'p2p') r.textCenter(IP_ROW, "peer-to-peer: players can see each other's IP address", K.textDim);
       N.drawFeed(2, 19, 2);
       if (this.msgT > 0) r.textCenter(21, this.msg.slice(0, COLS - 2), K.warn);
       const sel = items.find(it => it.key === this.sel);
       // the chat key, if one of them works here (Enter chooses in this menu)
       const ck = G.Binds.get().chat.filter(c => c !== 'Enter' && c !== 'NumpadEnter')[0];
       const chat = N.connected && ck ? '   ' + G.Input.keyName(ck) + ' chat' : '';
-      r.textCenter(ROWS - 2, sel && sel.toggle ? 'Enter host   left/right public or private   Esc back'
+      r.textCenter(ROWS - 2, sel && sel.toggle ? 'Enter host   left/right private, public, p2p   Esc back'
         : sel && sel.player ? 'Enter go there   left/right mute' + chat + '   Esc back' : 'Enter choose' + chat + '   Esc back', K.textDim);
     },
   };

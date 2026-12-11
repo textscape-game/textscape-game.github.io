@@ -36,14 +36,62 @@ G.Store = (function () {
     mem[key(k)] = raw;
     if (ok) { try { window.localStorage.setItem(key(k), raw); } catch (e) { /* quota or blocked */ } }
   }
-  function remove(k) {
-    delete mem[key(k)];
-    if (ok) { try { window.localStorage.removeItem(key(k)); } catch (e) { /* ignore */ } }
-  }
-  return { get, set, remove, available: () => ok };
+  return { get, set, available: () => ok };
 })();
 
+// ---------- settings (Options & assist) ----------
+// G.Settings is one object for the whole session. Screens change it in place, so everything that
+// holds it (a level being played, its player) sees a change at once.
+// Saved or imported data -> clean settings: every value is checked, anything missing or wrong
+// comes from base, and unknown keys are dropped.
+G.cleanSettings = function (raw, base) {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  const out = Object.assign({}, base);
+  for (const k in G.DEFAULT_SETTINGS) {
+    if (typeof G.DEFAULT_SETTINGS[k] === 'boolean' && typeof r[k] === 'boolean') out[k] = r[k];
+  }
+  if (typeof r.speed === 'number' && isFinite(r.speed)) out.speed = G.clamp(Math.round(r.speed * 10) / 10, 0.5, 1);
+  if ([0, 1, 2].includes(r.airDashes)) out.airDashes = r.airDashes;
+  for (const k of ['color', 'dashColor']) out[k] = G.hexColor(r[k]) || base[k];
+  return out;
+};
+G.loadSettings = function () { G.Settings = G.cleanSettings(G.Store.get('settings', {}), G.DEFAULT_SETTINGS); };
 G.saveSettings = function () { G.Store.set('settings', G.Settings); };
+
+// Options > Export / Import settings: your options, key bindings, multiplayer name and host choice
+// in one JSON file, to take them to another browser or computer. Progress and levels are not in it
+// (levels have their own export in the editor).
+G.SettingsFile = (function () {
+  const MARK = { game: 'textscape', kind: 'settings', version: 1 };
+  const NAME = 'textscape-settings.json';
+  function build() {
+    const out = Object.assign({}, MARK, { settings: Object.assign({}, G.Settings), keys: G.Binds.get() });
+    if (G.Net) out.multiplayer = { name: G.Net.conf().name, host: G.Net.hostKind() };
+    return out;
+  }
+  // Use the settings in a file's text. Sections the file doesn't have stay as they are; bad values
+  // are replaced by the current ones. Throws an Error (with a message for the player) if it isn't one.
+  function apply(text) {
+    let d;
+    try { d = JSON.parse(text); } catch (e) { throw new Error('that file is not JSON'); }
+    if (!d || typeof d !== 'object' || d.game !== MARK.game || d.kind !== MARK.kind) {
+      throw new Error('that is not a Textscape settings file');
+    }
+    if (d.settings && typeof d.settings === 'object') {
+      const color = G.Settings.color;
+      Object.assign(G.Settings, G.cleanSettings(d.settings, G.Settings));
+      G.saveSettings();
+      if (G.Net && G.Settings.color !== color) G.Net.lookChanged();   // others see the new color
+    }
+    if (d.keys && typeof d.keys === 'object') G.Binds.replace(d.keys);
+    const mp = d.multiplayer;
+    if (G.Net && mp && typeof mp === 'object') {
+      if (typeof mp.name === 'string') G.Net.setName(mp.name);       // (ignored if it isn't a usable name)
+      if (typeof mp.host === 'string') G.Net.setHostKind(mp.host);
+    }
+  }
+  return { NAME, build, apply, text: () => JSON.stringify(build(), null, 2) };
+})();
 
 // Per-level progress: { [levelKey]: { best, collected: [ids], cleared } }
 G.Progress = (function () {

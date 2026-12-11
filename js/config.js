@@ -14,7 +14,8 @@ G.CFG = {
   // A ?server=... in the page address overrides this (handy for testing).
   NET_SERVER: 'https://textscape.onrender.com',
 
-  // Peer-to-peer games (js/p2p.js), used when there is no online server or it can't be reached.
+  // Peer-to-peer games (js/p2p.js): picked on the Multiplayer screen's Host row, and the only
+  // kind of game when there is no online server.
   // A free public matchmaker (PeerJS's, no account) introduces the players; the game then goes
   // straight between their browsers. The STUN servers help them find a way through home routers.
   // There is no relay (TURN) server, so on very strict networks peer-to-peer may not connect.
@@ -146,8 +147,8 @@ G.DEFAULT_SETTINGS = {
   infStamina: false,
   airDashes: 1,       // 1, 2, or 0 = infinite
   invincible: false,
-  color: '#5ff1ff',       // the @ (also how other players see you online)
-  dashColor: '#8a6cc9',   // the @ once its dash is used up
+  color: G.CFG.COLORS.player,           // the @ (also how other players see you online)
+  dashColor: G.CFG.COLORS.playerNoDash, // the @ once its dash is used up
 };
 
 G.clamp = (v, a, b) => (v < a ? a : v > b ? b : v);

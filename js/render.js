@@ -114,25 +114,18 @@ G.Render = (function () {
     return grid[y][x] === '#';
   }
 
-  // Glyph and color for a tile character. raw = editor view (shows objects and spawn too).
+  // [glyph, color] for a tile character at (cx, cy), or null for empty. Walls show '#' only on
+  // their edges; inside they are a faint, fixed scatter of ':' and '.'.
   function tileLook(grid, w, h, cx, cy, t) {
-    switch (t) {
-      case '#': {
-        const exposed = !isWallAt(grid, w, h, cx - 1, cy) || !isWallAt(grid, w, h, cx + 1, cy) ||
-          !isWallAt(grid, w, h, cx, cy - 1) || !isWallAt(grid, w, h, cx, cy + 1);
-        if (exposed) return ['#', K.wall];
-        const r = G.hash2(cx, cy);
-        return [r < 0.22 ? ':' : r < 0.5 ? '.' : ' ', K.wallInner];
-      }
-      case '^': case 'v': case '<': case '>': return [t, K.spike];
-      case '-': return ['-', K.platform];
-      case '%': return ['%', K.crumble];
-      case '+': return ['+', K.crystal];
-      case 'T': return ['T', K.spring];
-      case '*': return ['*', K.collectible];
-      case '@': return ['@', K.player];
-      default: return null;
+    if (t === '#') {
+      const exposed = !isWallAt(grid, w, h, cx - 1, cy) || !isWallAt(grid, w, h, cx + 1, cy) ||
+        !isWallAt(grid, w, h, cx, cy - 1) || !isWallAt(grid, w, h, cx, cy + 1);
+      if (exposed) return ['#', K.wall];
+      const r = G.hash2(cx, cy);
+      return [r < 0.22 ? ':' : r < 0.5 ? '.' : ' ', K.wallInner];
     }
+    const d = t !== ' ' && G.TILES[t];
+    return d ? [t, d.color] : null;
   }
 
   // visible cell range for the current view
@@ -245,7 +238,7 @@ G.Render = (function () {
   }
 
   // Editor: raw map grid (array of char arrays), camera in whole cells.
-  function drawEditorGrid(grid, camCX, camCY, time) {
+  function drawEditorGrid(grid, camCX, camCY) {
     const h = grid.length, w = h ? grid[0].length : 0;
     clipView();
     setView(camCX * C, camCY * C, 0, 0);

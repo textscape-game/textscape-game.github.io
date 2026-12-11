@@ -21,7 +21,7 @@ G.Input = (function () {
 
   // Key labels as printed on this keyboard (learned from key presses), so a QWERTZ or AZERTY
   // keyboard shows its own letters. Bindings themselves use physical key positions.
-  const labels = Object.assign({}, (G.Store && G.Store.get('keylabels', {})) || {});
+  const labels = Object.assign({}, G.Store.get('keylabels', {}));
   let labelsDirty = false;
   try {
     if (navigator.keyboard && navigator.keyboard.getLayoutMap) {
@@ -85,6 +85,7 @@ G.Input = (function () {
     if (t) { e.preventDefault(); textFn({ paste: t }); }
   });
 
+  // binding codes -> real key codes ('Shift' -> ShiftLeft and ShiftRight)
   function expand(codes) {
     const out = [];
     for (const c of codes || []) out.push(...(PSEUDO[c] || [c]));
@@ -119,14 +120,12 @@ G.Input = (function () {
     state.events = pending;
     pending = [];
     downQ.clear(); upQ.clear(); repQ.clear();
-    if (labelsDirty && G.Store) { labelsDirty = false; G.Store.set('keylabels', labels); }
+    if (labelsDirty) { labelsDirty = false; G.Store.set('keylabels', labels); }
   }
 
   function clear() {
     heldCodes.clear(); downQ.clear(); upQ.clear(); repQ.clear(); pending = [];
   }
-
-  function shiftHeld() { return heldCodes.has('ShiftLeft') || heldCodes.has('ShiftRight'); }
 
   // Wait for the next key press and hand its code to fn (used by the Controls screen).
   function captureNext(fn) { capture = fn; clear(); }
@@ -156,7 +155,7 @@ G.Input = (function () {
   }
 
   return {
-    step, state, clear, shiftHeld, setBinds, captureNext, cancelCapture, startText, stopText, keyName,
+    step, state, clear, expand, setBinds, captureNext, cancelCapture, startText, stopText, keyName,
     get capturing() { return !!capture; },
     get typing() { return !!textFn; },
   };
@@ -171,8 +170,9 @@ G.Binds = (function () {
   let binds = null;
 
   function defaults() { return JSON.parse(JSON.stringify(CFG.DEFAULT_BINDS)); }
-  function sanitize(b) {
-    const out = defaults();
+  // saved or imported bindings -> clean ones; actions missing from b keep base's keys (default: the defaults)
+  function sanitize(b, base) {
+    const out = base ? JSON.parse(JSON.stringify(base)) : defaults();
     if (b && typeof b === 'object') {
       for (const a of ACTIONS) {
         if (Array.isArray(b[a])) {
@@ -196,6 +196,7 @@ G.Binds = (function () {
     save();
   }
   function reset() { binds = defaults(); save(); }
+  function replace(b) { binds = sanitize(b, get()); save(); }   // a settings file was imported
 
   // Where else is this code used? Returns labels of the other actions / fixed keys.
   function usesOf(code, exceptAction) {
@@ -206,10 +207,7 @@ G.Binds = (function () {
     for (const a in CFG.FIXED_KEYS) if (CFG.FIXED_KEYS[a].some(same) && !out.includes(FIXED_LABEL[a])) out.push(FIXED_LABEL[a]);
     return out;
   }
-  function expandOne(c) {
-    const P = { Shift: ['ShiftLeft', 'ShiftRight'], Ctrl: ['ControlLeft', 'ControlRight'], Alt: ['AltLeft', 'AltRight'], Meta: ['MetaLeft', 'MetaRight'] };
-    return P[c] || [c];
-  }
+  const expandOne = (c) => G.Input.expand([c]);
   // All conflicts: [{ code, actions: [labels] }], plus actions left without any key.
   function conflicts() {
     const seen = new Map();
@@ -239,5 +237,5 @@ G.Binds = (function () {
   // First key of an action, for hints ("C jump").
   function first(action) { const c = get()[action][0]; return c ? G.Input.keyName(c) : '?'; }
 
-  return { ACTIONS, LABEL, load, save, get, set, reset, usesOf, conflicts, first, defaults, sanitize };
+  return { ACTIONS, LABEL, load, save, get, set, reset, replace, usesOf, conflicts, first, defaults, sanitize };
 })();

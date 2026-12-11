@@ -1,20 +1,22 @@
 'use strict';
-// Tile legend: the characters a level map may contain.
+// Tile legend: the characters a level map may contain, with their color on screen and their
+// name in the editor's palette (at most 10 letters). What each one does lives in the code that
+// handles it: walls and crumble blocks in G.Physics, spikes in the player, objects in G.Objects.
 (function () {
   const K = G.CFG.COLORS;
   G.TILES = {
-    ' ': { name: 'empty', color: K.text },
-    '#': { name: 'wall', solid: true, color: K.wall },
-    '^': { name: 'spikes up', spike: 'up', color: K.spike },
-    'v': { name: 'spikes down', spike: 'down', color: K.spike },
-    '<': { name: 'spikes left', spike: 'left', color: K.spike },
-    '>': { name: 'spikes right', spike: 'right', color: K.spike },
-    '-': { name: 'jump-through platform', oneWay: true, color: K.platform },
-    '%': { name: 'crumble block', solid: true, object: 'crumble', color: K.crumble },
-    '+': { name: 'dash crystal', object: 'crystal', color: K.crystal },
-    'T': { name: 'spring', object: 'spring', color: K.spring },
-    '*': { name: 'collectible', object: 'collectible', color: K.collectible },
-    '@': { name: 'player spawn', spawn: true, color: K.player },
+    ' ': { name: 'eraser', color: K.text },
+    '#': { name: 'wall', color: K.wall },
+    '^': { name: 'spike up', color: K.spike },
+    'v': { name: 'spike down', color: K.spike },
+    '<': { name: 'spike left', color: K.spike },
+    '>': { name: 'spike rt', color: K.spike },
+    '-': { name: 'platform', color: K.platform },
+    '%': { name: 'crumble', color: K.crumble },
+    '+': { name: 'crystal', color: K.crystal },
+    'T': { name: 'spring', color: K.spring },
+    '*': { name: 'collect', color: K.collectible },
+    '@': { name: 'spawn', color: K.player },
   };
 
   // Editor palette order. Number keys 1..9,0 pick the entries after the eraser.

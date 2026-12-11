@@ -22,6 +22,26 @@
       this.modalOpen = false;
       G.Input.clear();
     },
+    // Save text as a .json file (it goes to the browser's downloads; works from a file page too).
+    download(name, text) {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    },
+    // Let the player choose a .json file; fn(text, fileName) gets what's in it.
+    pickFile(fn) {
+      const inp = document.getElementById('importFile');
+      inp.value = '';
+      inp.onchange = () => {
+        const f = inp.files && inp.files[0];
+        if (f) f.text().then((text) => fn(text, f.name));
+      };
+      inp.click();
+    },
   };
   window.addEventListener('DOMContentLoaded', () => {
     document.getElementById('modalClose').addEventListener('click', () => G.UI.closeModal());
@@ -303,6 +323,7 @@
       this.resetArm = false;
       const S = () => G.Settings;
       const save = () => G.saveSettings();
+      const toggle = (label, key) => ({ label, value: () => onOff(S()[key]), change: () => { S()[key] = !S()[key]; save(); } });
       // a hex color typed into the text box; empty puts the default back
       const colorItem = (label, key) => ({
         label, plain: true, value: () => S()[key], swatch: () => S()[key],
@@ -320,16 +341,19 @@
         colorItem('Color', 'color'),
         colorItem('Color after a dash', 'dashColor'),
         { header: true, label: 'display' },
-        { label: 'Show timer', value: () => onOff(S().showTimer), change: () => { S().showTimer = !S().showTimer; save(); } },
-        { label: 'Show control hints', value: () => onOff(S().showHints), change: () => { S().showHints = !S().showHints; save(); } },
-        { label: 'Show exit arrows', value: () => onOff(S().showExits), change: () => { S().showExits = !S().showExits; save(); } },
+        toggle('Show timer', 'showTimer'),
+        toggle('Show control hints', 'showHints'),
+        toggle('Show exit arrows', 'showExits'),
         { header: true, label: 'assist (runs using these are marked)' },
         { label: 'Game speed', value: () => Math.round(S().speed * 100) + '%', change: (d) => { S().speed = G.clamp(Math.round((S().speed + d * 0.1) * 10) / 10, 0.5, 1); save(); } },
-        { label: 'Infinite stamina', value: () => onOff(S().infStamina), change: () => { S().infStamina = !S().infStamina; save(); } },
+        toggle('Infinite stamina', 'infStamina'),
         { label: 'Air dashes', value: () => (S().airDashes === 0 ? 'inf' : String(S().airDashes)), change: (d) => { const o = [1, 2, 0]; S().airDashes = o[(o.indexOf(S().airDashes) + (d > 0 ? 1 : 2)) % 3]; save(); } },
-        { label: 'Invincibility', value: () => onOff(S().invincible), change: () => { S().invincible = !S().invincible; save(); } },
+        toggle('Invincibility', 'invincible'),
         { header: true, label: '' },
-        { label: 'Run self-test', action: () => G.Game.setScene('selftest', { back: 'options' }) },
+        { label: 'Export settings', action: () => this.exportSettings() },
+        { label: 'Import settings', action: () => this.importSettings() },
+        // (the self-test comes back here, to Options opened from wherever this one was)
+        { label: 'Run self-test', action: () => G.Game.setScene('selftest', { back: 'options', optionsBack: this.back }) },
         { label: 'Reset progress', action: () => {
           if (this.resetArm) { G.Progress.reset(); this.resetArm = false; this.msg = 'Progress reset.'; }
           else { this.resetArm = true; this.msg = 'Choose again to erase best times and collectibles.'; }
@@ -339,8 +363,22 @@
       this.msg = '';
     },
     leaveTo() {
-      if (this.back === 'pause') G.Game.setScene('pause', { keep: true });
-      else G.Game.setScene('title');
+      G.Game.setScene(this.back === 'pause' ? 'pause' : 'title');
+    },
+    // settings file: everything on this screen and in Controls, plus your multiplayer name
+    exportSettings() {
+      G.UI.download(G.SettingsFile.NAME, G.SettingsFile.text());
+      this.msg = 'Saved ' + G.SettingsFile.NAME + ' (see your downloads).';
+    },
+    importSettings() {
+      G.UI.pickFile((text, name) => {
+        try {
+          G.SettingsFile.apply(text);
+          this.msg = 'Settings loaded from ' + name + '.';
+        } catch (e) {
+          this.msg = 'Not loaded: ' + e.message + '.';
+        }
+      });
     },
     update() {
       if (I().hit.back) { this.leaveTo(); return; }
@@ -349,13 +387,13 @@
       if (this.menu.sel !== before) this.resetArm = false;
     },
     draw() {
-      if (this.back === 'pause') { G.Play.draw(); R().box(8, 1, COLS - 16, 22); }
-      R().textCenter(2, 'OPTIONS & ASSIST', K.accent);
-      this.menu.draw(4, 34);
-      const cf = G.Binds.conflicts();
-      if (this.msg) R().textCenter(21, this.msg, K.warn);
-      else if (cf.list.length || cf.unbound.length) R().textCenter(21, '! key conflict: see Controls', K.warn);
-      else R().textCenter(21, 'left/right change   Esc back', K.textDim);
+      if (this.back === 'pause') { G.Play.draw(); R().box(8, 0, COLS - 16, ROWS); }
+      R().textCenter(1, 'OPTIONS & ASSIST', K.accent);
+      this.menu.draw(3, 34);
+      const cf = G.Binds.conflicts(), row = ROWS - 2;
+      if (this.msg) R().textCenter(row, this.msg.slice(0, COLS - 2), K.warn);
+      else if (cf.list.length || cf.unbound.length) R().textCenter(row, '! key conflict: see Controls', K.warn);
+      else R().textCenter(row, 'left/right change   Esc back', K.textDim);
     },
   };
 
