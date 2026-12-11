@@ -33,7 +33,9 @@
   let entry = null;   // { label, value, max, done, ok }
   G.UI.ask = function (label, value, max, done, ok) {
     if (entry) closeEntry(false);
-    entry = { label, value: G.toAscii(value).slice(0, max || 40), max: max || 40, done, ok: ok || 'OK' };
+    // held: the key that opened the box (e.g. the chat key) may still be down; its auto-repeat
+    // must not type into the box
+    entry = { label, value: G.toAscii(value).slice(0, max || 40), max: max || 40, done, ok: ok || 'OK', held: true };
     G.Input.startText(entryKey);
   };
   G.UI.asking = () => !!entry;
@@ -46,6 +48,8 @@
   function entryKey(ev) {
     if (!entry) return;
     if (ev.paste != null) { entryInsert(ev.paste); return; }
+    if (ev.repeat && entry.held) return;
+    entry.held = false;
     if (ev.key === 'Enter' || ev.key === 'Escape') {
       if (!ev.repeat) closeEntry(ev.key === 'Enter');   // a held Enter must not send at once
       return;

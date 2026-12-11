@@ -198,8 +198,9 @@ G.Render = (function () {
   function drawOthers(list, a) {
     const S = 0.6, step = cw * S;
     for (const q of list) {
+      if (q.dead) continue;           // like your own @: the death burst shows instead
       const x = q.drawX(a), y = q.drawY(a);
-      cell(x + 3 - C / 2, y + 7 - C, q.dead ? 'x' : '@', q.color, q.dead ? 0.5 : 0.8);
+      cell(x + 3 - C / 2, y + 7 - C, '@', q.color, 0.8, q.sx || 1, q.sy || 1, q.lean || 0);
       const name = q.name.slice(0, 12);
       const [px, py] = toPx(x + 3, y - 1.5 - C);
       const left = px - name.length * step / 2 - cw * (1 - S) / 2;

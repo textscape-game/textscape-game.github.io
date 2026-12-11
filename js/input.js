@@ -166,8 +166,8 @@ G.Input = (function () {
 G.Binds = (function () {
   const CFG = G.CFG;
   const ACTIONS = Object.keys(CFG.DEFAULT_BINDS);
-  const LABEL = { left: 'Left', right: 'Right', up: 'Up', down: 'Down', jump: 'Jump', dash: 'Dash', grab: 'Grab', retry: 'Retry room' };
-  const FIXED_LABEL = { pause: 'Pause', debug: 'Debug view', prevRoom: 'Room skip', nextRoom: 'Room skip', chat: 'Chat' };
+  const LABEL = { left: 'Left', right: 'Right', up: 'Up', down: 'Down', jump: 'Jump', dash: 'Dash', grab: 'Grab', retry: 'Retry room', chat: 'Chat' };
+  const FIXED_LABEL = { pause: 'Pause', debug: 'Debug view', prevRoom: 'Room skip', nextRoom: 'Room skip' };
   let binds = null;
 
   function defaults() { return JSON.parse(JSON.stringify(CFG.DEFAULT_BINDS)); }

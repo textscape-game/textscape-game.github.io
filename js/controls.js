@@ -7,7 +7,7 @@
   const R = () => G.Render;
   const SLOTS = CFG.BIND_SLOTS;
   const ACTIONS = G.Binds.ACTIONS;
-  const FIXED = [['Pause / back', 'Esc'], ['Debug view', 'F1'], ['Room skip', '[ and ]'], ['Chat (online)', 'Enter']];
+  const FIXED = [['Pause / back', 'Esc'], ['Debug view', 'F1'], ['Room skip', '[ and ]']];
   const COL_NAME = 6, COL_KEY = 20, KEY_W = 10, TOP = 4;
   const RESET_ROW = ACTIONS.length, BACK_ROW = ACTIONS.length + 1;
   const screenRow = (r) => (r < ACTIONS.length ? TOP + r : TOP + ACTIONS.length + FIXED.length + 2 + (r - ACTIONS.length));
@@ -28,7 +28,7 @@
       const action = ACTIONS[this.row];
       const slot = Math.min(this.slot, G.Binds.get()[action].length);
       this.waiting = { action, slot };
-      this.say('Press a key for ' + G.Binds.LABEL[action] + '...   (Esc cancels)', K.accent);
+      this.say('Press a key for ' + G.Binds.LABEL[action] + '...  (Bksp none, Esc cancel)', K.accent);
       G.Input.captureNext((code) => this.gotKey(code));
     },
     gotKey(code) {
@@ -36,6 +36,8 @@
       this.waiting = null;
       if (!w) return;
       if (code === 'Escape') { this.say('Cancelled. (Esc always pauses and goes back.)'); return; }
+      // Backspace (or Delete) while waiting: this slot gets no key at all
+      if (code === 'Backspace' || code === 'Delete') { this.removeKey(w.action, w.slot); return; }
       const uses = G.Binds.usesOf(code, w.action);
       G.Binds.set(w.action, w.slot, code);
       this.slot = Math.min(w.slot, G.Binds.get()[w.action].length - 1);
@@ -47,6 +49,17 @@
       }
     },
 
+    // take the key out of one slot of an action
+    removeKey(action, slot) {
+      const keys = G.Binds.get()[action];
+      if (slot >= keys.length) { this.say('There is no key there to remove.'); return; }
+      const name = G.Input.keyName(keys[slot]);
+      G.Binds.set(action, slot, null);
+      this.slot = Math.max(0, Math.min(slot, G.Binds.get()[action].length - 1));
+      const left = G.Binds.get()[action].length;
+      this.say(name + ' removed from ' + G.Binds.LABEL[action] + '.' + (left ? '' : ' It has no key now!'), left ? K.textDim : K.warn);
+    },
+
     update() {
       this.t += CFG.DT;
       if (this.waiting) return;
@@ -54,14 +67,7 @@
       for (const ev of inp.events) {
         if (ev.code === 'Escape') { this.exit(); return; }
         if ((ev.code === 'Delete' || ev.code === 'Backspace') && this.row < ACTIONS.length) {
-          const action = ACTIONS[this.row], keys = G.Binds.get()[action];
-          if (this.slot < keys.length) {
-            const name = G.Input.keyName(keys[this.slot]);
-            G.Binds.set(action, this.slot, null);
-            this.slot = Math.max(0, Math.min(this.slot, G.Binds.get()[action].length - 1));
-            const left = G.Binds.get()[action].length;
-            this.say(name + ' removed from ' + G.Binds.LABEL[action] + '.' + (left ? '' : ' It has no key now!'), left ? K.textDim : K.warn);
-          }
+          if (this.slot < G.Binds.get()[ACTIONS[this.row]].length) this.removeKey(ACTIONS[this.row], this.slot);
           return;
         }
       }
@@ -139,7 +145,7 @@
         warn = '! no key for ' + cf.unbound.join(', ');
       }
       if (warn) r.textCenter(ROWS - 3, warn.slice(0, CFG.VIEW_COLS), K.warn);
-      r.textCenter(ROWS - 2, this.waiting ? 'waiting for a key...' : 'Enter change   Del remove   arrows move   Esc back', K.textDim);
+      r.textCenter(ROWS - 2, this.waiting ? 'press a key   Bksp none   Esc cancel' : 'Enter change   Del remove   arrows move   Esc back', K.textDim);
     },
   };
 

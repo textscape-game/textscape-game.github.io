@@ -41,6 +41,7 @@ G.Play = (function () {
     };
     S.ghost = new Set(S.fromEditor ? [] : (G.Progress.get(S.key).collected || []));
     S.fx = new G.Particles();
+    if (G.Net) S.fx.rec = G.Net.recordFx;   // online: the others see your dust, dashes and deaths
     S.world = makeWorld();
     S.world.fx = S.fx;
     S.freezeT = 0; S.shake = { t: 0, amt: 0 }; S.trans = null; S.deathT = 0; S.done = false;

@@ -1,7 +1,9 @@
 'use strict';
 // ASCII particles. Positions are the glyph's center, in world units.
 G.Particles = class {
-  constructor() { this.list = []; }
+  // rec (optional): told about the player's own effects (dust, dash burst, trail, death), so
+  // multiplayer can show them on your ghost to the others (G.Net.recordFx).
+  constructor() { this.list = []; this.rec = null; }
 
   clear() { this.list.length = 0; }
 
@@ -33,6 +35,7 @@ G.Particles = class {
   }
 
   dust(x, y, n, dirX) {
+    if (this.rec) this.rec('u', x, y, n, dirX || 0);
     const chars = ['.', ',', "'", '.'];
     for (let i = 0; i < n; i++) {
       this.add({
@@ -62,6 +65,7 @@ G.Particles = class {
   }
 
   dashBurst(x, y, dx, dy, color) {
+    if (this.rec) this.rec('b', x, y, dx, dy);
     for (let i = 0; i < 6; i++) {
       const a = Math.atan2(-dy, -dx) + (Math.random() - 0.5) * 1.4;
       const s = 50 + Math.random() * 60;
@@ -71,10 +75,12 @@ G.Particles = class {
 
   // fading copy of the player glyph
   trail(p, color) {
+    if (this.rec) this.rec('t', p.x + p.w / 2, p.y + p.h - G.CFG.CELL / 2, p.sx, p.sy);
     this.add({ x: p.x + p.w / 2, y: p.y + p.h - G.CFG.CELL / 2, ch: '@', color, life: 0.22, sx: p.sx, sy: p.sy, trail: true });
   }
 
   death(x, y, color) {
+    if (this.rec) this.rec('x', x, y);
     const n = 14;
     for (let i = 0; i < n; i++) {
       const a = (i / n) * Math.PI * 2;

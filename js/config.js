@@ -120,6 +120,7 @@ G.CFG = {
     dash: ['KeyX', 'KeyK'],
     grab: ['KeyZ', 'KeyL', 'Shift'],
     retry: ['KeyR'],
+    chat: ['KeyT', 'Enter'],   // only does something while in an online game
   },
   BIND_SLOTS: 3,
   // Keys that cannot be rebound.
@@ -128,7 +129,6 @@ G.CFG = {
     debug: ['F1'],
     prevRoom: ['BracketLeft'],
     nextRoom: ['BracketRight'],
-    chat: ['Enter', 'NumpadEnter'],   // only does something while in an online game
   },
   // Menus always accept these, plus the matching bound keys (confirm also takes the jump keys).
   MENU_KEYS: {

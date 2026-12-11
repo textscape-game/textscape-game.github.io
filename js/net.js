@@ -21,6 +21,10 @@ G.Net = (function () {
   const MAX_LEVEL_CHARS = 500000;   // server.py drops (and disconnects) anything over 512 KB
   const LIST_EVERY = 4;             // refresh the public games list this often, while the screen is open
   const KEEP_AWAKE = 240;           // in a game: poke the server now and then so it never dozes off
+  // Others' effects (dust, dash, death), sent along with 'st': kind -> how many numbers follow.
+  // u = dust (x, y, count, direction), b = dash burst (x, y, dx, dy), t = dash trail (x, y, sx, sy), x = death (x, y)
+  const FX_ARGS = new Map([['u', 4], ['b', 4], ['t', 4], ['x', 2]]);
+  const FX_MAX = 24;                // effects in one update (and queued per player)
   const NOPE = {
     'no-room': (code) => 'There is no game with the code ' + code + '. Check the code?',
     full: () => 'That game is full.',
@@ -48,6 +52,8 @@ G.Net = (function () {
   const received = new Map();       // levels other players sent us: netKey -> level
   const games = { list: [], max: 16, state: 'idle', busy: false, at: -1e9, started: 0 };   // public games
   let sendT = 0, lastSent = '', lastSentT = 0, pendingGo = null, cfg = null;
+  let fxOut = [], replaying = false;  // your effects waiting to go out; true while drawing someone else's
+  let hostName = null;              // peer-to-peer: who hosts the game (to notice when that changes)
 
   const now = () => performance.now() / 1000;
   const cleanText = (s, n) => G.toAscii(s).slice(0, n);
@@ -210,12 +216,19 @@ G.Net = (function () {
     if (want && want.host) return Object.assign(m, { create: true, public: want.public });
     return Object.assign(m, { room: want ? want.code : '' });
   }
+  // Online server: say goodbye before closing. The server then lets go of us at once; the close
+  // alone can reach it late (on Render, seconds later), keeping an empty game listed meanwhile.
+  function bye(s) {
+    if (s && mode === 'server' && s.readyState === 1) { try { s.send('{"t":"bye"}'); } catch (e) { /* closing */ } }
+  }
+  window.addEventListener('pagehide', () => bye(ws));   // closing the tab, or going to another page
   // stop everything; msg (if any) is shown as the reason
   function stop(msg) {
     const s = ws;
     ws = null;
+    bye(s);
     if (s) { try { s.close(); } catch (e) { /* ignore */ } }
-    status = 'off'; myId = 0; forgetPlayers(); pendingGo = null; want = null; room = null;
+    status = 'off'; myId = 0; forgetPlayers(); pendingGo = null; want = null; room = null; hostName = null;
     error = msg || '';
   }
   function leave() {
@@ -238,10 +251,13 @@ G.Net = (function () {
         room = { code: cleanCode(m.room), public: m.public === true, name: cleanText(m.name, 24) || 'a game', p2p: mode === 'p2p' };
         for (const p of Array.isArray(m.players) ? m.players : []) addPlayer(p);
         const n = players.size;
-        if (again) say('reconnected', K.good);
+        // peer-to-peer: the host always has id 1. A different host after getting back in = the game moved.
+        const h = room.p2p ? (myId === 1 ? conf().name : (players.get(1) || {}).name || '') : '';
+        if (again && h && hostName && h !== hostName) say(myId === 1 ? 'you are hosting the game now' : h + ' is hosting the game now', K.good);
+        else if (again) say('reconnected', K.good);
         else if (!n) say('hosting a ' + kind() + ' game - code ' + room.code, K.good);
         else say('joined ' + room.name + ' - ' + n + (n > 1 ? ' others' : ' other') + ' here', K.good);
-        lastSent = ''; awakeT = now();
+        lastSent = ''; awakeT = now(); hostName = h;
         break;
       }
       case 'nope': {
@@ -264,6 +280,7 @@ G.Net = (function () {
       case 'name': {
         const p = players.get(m.id);
         if (p) { p.name = cleanName(m.name) || p.name; p.color = cleanColor(m.color); }
+        if (p && room && room.p2p && p.id === 1) hostName = p.name;
         break;
       }
       case 'st': onState(m); break;
@@ -334,6 +351,9 @@ G.Net = (function () {
     if (!r) {
       r = {
         id, name: '', color: '', lv: null, ln: '', r: 0, rn: '', snaps: [], rx: null, ry: null, dead: false, deaths: 0,
+        sx: 1, sy: 1, lean: 0,      // squash, stretch and slant, like your own @
+        fxq: [],                    // their effects, played when the ghost gets there: { t, k, a: [numbers] }
+        known: false, noticeT: -99, // level notices: not for their first update; at most one per 3 s
         drawX() { return this.rx; }, drawY() { return this.ry; },
       };
       players.set(id, r);
@@ -347,7 +367,14 @@ G.Net = (function () {
     if (!p) return;
     const lv = typeof m.lv === 'string' ? m.lv.slice(0, 80) : null;
     const rm = m.r | 0;
-    if (p.lv !== lv || p.r !== rm) { p.snaps = []; p.rx = null; }
+    // they started a level (their first update after joining only says where they are)
+    if (p.known && lv && lv !== p.lv && !muted.has(p.id) && now() - p.noticeT > 3) {
+      p.noticeT = now();
+      const mine = inLevel() && G.Play.state.netKey === lv;
+      say(p.name + (mine ? ' joined your level' : ' is playing ' + (cleanText(m.ln, 26) || 'a level')), mine ? K.good : K.textDim);
+    }
+    p.known = true;
+    if (p.lv !== lv || p.r !== rm) { p.snaps = []; p.rx = null; p.fxq = []; }
     p.lv = lv; p.r = rm;
     p.ln = cleanText(m.ln, 40); p.rn = cleanText(m.rn, 40);
     p.deaths = m.d | 0;
@@ -356,9 +383,44 @@ G.Net = (function () {
       const last = p.snaps[p.snaps.length - 1];
       // a respawn is a jump, not a slide: don't blend across it
       if (last && ((last.dead && !dead) || Math.hypot(m.x - last.x, m.y - last.y) > 40)) p.snaps = [];
-      p.snaps.push({ t: now(), x: m.x, y: m.y, dead });
+      const q = Array.isArray(m.q) ? m.q : [];
+      p.snaps.push({ t: now(), x: m.x, y: m.y, dead, sx: num(q[0], 1, 0.2, 3), sy: num(q[1], 1, 0.2, 3), lean: num(q[2], 0, -1, 1) });
       if (p.snaps.length > 12) p.snaps.shift();
+      for (const e of cleanFx(m.fx)) { e.t = now(); p.fxq.push(e); }
+      if (p.fxq.length > FX_MAX * 2) p.fxq.splice(0, p.fxq.length - FX_MAX * 2);
     }
+  }
+  const num = (v, d, lo, hi) => (typeof v === 'number' && isFinite(v) ? G.clamp(v, lo, hi) : d);
+  // effects from another player: known kinds only, each with its count of finite numbers
+  function cleanFx(list) {
+    const out = [];
+    if (!Array.isArray(list)) return out;
+    for (const e of list.slice(0, FX_MAX)) {
+      const n = Array.isArray(e) && typeof e[0] === 'string' ? FX_ARGS.get(e[0]) : 0;
+      if (!n) continue;
+      const a = e.slice(1, n + 1);
+      if (a.length !== n || !a.every(v => typeof v === 'number' && isFinite(v))) continue;
+      out.push({ k: e[0], a: a.map(v => G.clamp(v, -1e5, 1e5)) });
+    }
+    return out;
+  }
+  // Play p's effects that are due (time t), if you can see them: same level and room, in play.
+  function playFx(p, t) {
+    let n = 0;
+    while (n < p.fxq.length && p.fxq[n].t <= t) n++;
+    if (!n) return;
+    const due = p.fxq.splice(0, n);
+    const S = G.Play.state, fx = S.fx;
+    if (G.Game.scene !== 'play' || !inLevel() || !fx || p.lv !== S.netKey || p.r !== S.roomIndex || muted.has(p.id)) return;
+    replaying = true;               // (so these don't count as your own effects)
+    try {
+      for (const { k, a } of due) {
+        if (k === 'u') fx.dust(a[0], a[1], Math.round(G.clamp(a[2], 1, 8)), G.clamp(a[3], -2, 2));
+        else if (k === 'b') fx.dashBurst(a[0], a[1], a[2], a[3], p.color);
+        else if (k === 't') fx.trail({ x: a[0], y: a[1] + CFG.CELL / 2, w: 0, h: 0, sx: G.clamp(a[2], 0.2, 3), sy: G.clamp(a[3], 0.2, 3) }, p.color);
+        else if (k === 'x') fx.death(a[0], a[1], p.color);
+      }
+    } finally { replaying = false; }
   }
   // where p was at time t (seconds), blended between the updates around it
   function place(p, t) {
@@ -368,9 +430,10 @@ G.Net = (function () {
     while (i > 0 && s[i].t > t) i--;
     const a = s[i], b = s[i + 1];
     p.dead = a.dead;
-    if (!b || t <= a.t) { p.rx = a.x; p.ry = a.y; return; }
+    if (!b || t <= a.t) { p.rx = a.x; p.ry = a.y; p.sx = a.sx; p.sy = a.sy; p.lean = a.lean; return; }
     const k = Math.min(1, (t - a.t) / (b.t - a.t || 1));
     p.rx = a.x + (b.x - a.x) * k; p.ry = a.y + (b.y - a.y) * k;
+    p.sx = a.sx + (b.sx - a.sx) * k; p.sy = a.sy + (b.sy - a.sy) * k; p.lean = a.lean + (b.lean - a.lean) * k;
   }
   function othersIn(key, rm) {
     if (status !== 'on' || !key) return null;
@@ -401,14 +464,27 @@ G.Net = (function () {
     if (!S.room || !S.player || !S.netKey || S.done) return false;
     return sc === 'play' || sc === 'pause' || !!(cur && cur.back === 'pause');
   }
+  const r2 = (v) => Math.round(v * 100) / 100;
   function myState() {
-    if (!inLevel()) return { t: 'st', lv: null };
+    if (!inLevel()) { fxOut = []; return { t: 'st', lv: null }; }
     const S = G.Play.state, p = S.player;
-    return {
+    const st = {
       t: 'st', lv: S.netKey, ln: S.level.name, r: S.roomIndex, rn: S.room.name || '',
       x: Math.round(p.exactX * 10) / 10, y: Math.round(p.exactY * 10) / 10,
       s: p.state === 'dead' ? 'x' : p.state[0], d: S.run.deaths,
     };
+    if (p.sx !== 1 || p.sy !== 1 || p.lean !== 0) st.q = [r2(p.sx), r2(p.sy), r2(p.lean)];   // squash, stretch, slant
+    if (fxOut.length) { st.fx = fxOut; fxOut = []; }
+    return st;
+  }
+  // G.Particles calls this for your own effects (dust, dash burst, dash trail, death): they go out
+  // with the next update, so the others see them on your ghost.
+  function recordFx(kind) {
+    if (replaying || status !== 'on' || !inLevel()) return;
+    if (fxOut.length >= FX_MAX) fxOut.shift();
+    const e = [kind];
+    for (let i = 1; i < arguments.length; i++) e.push(r2(+arguments[i] || 0));
+    fxOut.push(e);
   }
 
   function tick(dt) {
@@ -434,7 +510,7 @@ G.Net = (function () {
       say('no answer from ' + pendingGo.name + ' about their level', K.warn);
       pendingGo = null;
     }
-    for (const p of players.values()) place(p, t - DELAY);
+    for (const p of players.values()) { place(p, t - DELAY); if (p.fxq.length) playFx(p, t - DELAY); }
     sendT -= dt;
     if (sendT > 0) return;
     sendT = SEND_EVERY;
@@ -537,7 +613,8 @@ G.Net = (function () {
     const R = G.Render;
     drawFeed(0, CFG.VIEW_TOP + 4);
     if (status !== 'on' && status !== 'reconnecting') return;
-    const tag = status === 'on' ? room.code + '  ' + (players.size + 1) + ' online  Enter chat' : 'reconnecting...';
+    const chat = G.Binds.get().chat.length ? '  ' + G.Binds.first('chat') + ' chat' : '';
+    const tag = status === 'on' ? room.code + '  ' + (players.size + 1) + ' online' + chat : 'reconnecting...';
     const row = CFG.VIEW_TOP + CFG.VIEW_ROWS - 1;
     R.fillCells(CFG.VIEW_COLS - tag.length - 2, row, tag.length + 2, 1, 'rgba(11,13,18,0.7)');
     R.textRight(CFG.VIEW_COLS - 1, row, tag, status === 'on' ? K.good : K.warn, 0.8);
@@ -545,7 +622,7 @@ G.Net = (function () {
   const kind = () => (room.p2p ? 'peer-to-peer' : room.public ? 'public' : 'private');
   function statusText() {
     const t = Math.floor(now() - tryStart);
-    if (status === 'on') return 'in ' + room.name + ' (' + kind() + ') - ' + (players.size + 1) + ' here';
+    if (status === 'on') return 'in ' + room.name + ' (' + kind() + (room.p2p && myId === 1 ? ', you host' : '') + ') - ' + (players.size + 1) + ' here';
     if (status === 'reconnecting') return 'connection lost - reconnecting... ' + t + 's';
     if (status === 'connecting') {
       const secs = t >= SLOW ? ' ' + t + 's' : '';
@@ -558,7 +635,8 @@ G.Net = (function () {
 
   return {
     conf, setName, setPublic, lookChanged, myColor, host, join, leave, tick, othersIn, levelKey,
-    event, chatPrompt, goTo, where, say, drawFeed, drawHud, statusText, mute, isMuted,
+    event, chatPrompt, goTo, where, say, drawFeed, drawHud, statusText, mute, isMuted, recordFx,
+    isHost: (p) => !!(room && room.p2p && p && p.id === 1),    // peer-to-peer: the host always has id 1
     server, refreshGames, gamesText, inviteLink, copyInvite,
     protocol: PROTOCOL,
     get mode() { return mode; },
@@ -641,6 +719,11 @@ G.Net = (function () {
       if (G.UI.asking()) return;
       const inp = G.Input.state;
       if (inp.hit.back) { this.leaveTo(); return; }
+      // the chat key, unless the same press also moves or chooses in this menu (e.g. Enter)
+      if (inp.hit.chat && N.connected && !inp.hit.confirm && !inp.rep.mUp && !inp.rep.mDown && !inp.rep.mLeft && !inp.rep.mRight) {
+        N.chatPrompt();
+        return;
+      }
       const items = this.items();
       let i = items.findIndex(it => it.key === this.sel);
       if (i < 0) i = Math.min(this.idx, items.length - 1);   // that row went away (a player left, we joined...)
@@ -707,7 +790,7 @@ G.Net = (function () {
         this.drawList(ps, (it, y, sel) => {
           const p = it.player, mut = N.isMuted(p);
           r.text(COL_L, y, p.name, mut ? K.textDim : p.color);
-          r.text(COL_L + 14, y, (mut ? '(muted)' : N.where(p)).slice(0, COLS - COL_L - 17), sel ? K.text : K.textDim);
+          r.text(COL_L + 14, y, (mut ? '(muted)' : (N.isHost(p) ? '(host) ' : '') + N.where(p)).slice(0, COLS - COL_L - 17), sel ? K.text : K.textDim);
         });
       } else if (N.server()) {
         const gs = items.filter(it => it.game);
@@ -726,8 +809,11 @@ G.Net = (function () {
       N.drawFeed(2, 19, 2);
       if (this.msgT > 0) r.textCenter(21, this.msg.slice(0, COLS - 2), K.warn);
       const sel = items.find(it => it.key === this.sel);
+      // the chat key, if one of them works here (Enter chooses in this menu)
+      const ck = G.Binds.get().chat.filter(c => c !== 'Enter' && c !== 'NumpadEnter')[0];
+      const chat = N.connected && ck ? '   ' + G.Input.keyName(ck) + ' chat' : '';
       r.textCenter(ROWS - 2, sel && sel.toggle ? 'Enter host   left/right public or private   Esc back'
-        : sel && sel.player ? 'Enter go there   left/right mute   Esc back' : 'Enter choose   Esc back', K.textDim);
+        : sel && sel.player ? 'Enter go there   left/right mute' + chat + '   Esc back' : 'Enter choose' + chat + '   Esc back', K.textDim);
     },
   };
 

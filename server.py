@@ -337,6 +337,7 @@ def hello(c, msg):
 
 
 def handle(c, text):
+    """One text message from a player. Returns True when they said goodbye ('bye')."""
     try:
         msg = json.loads(text)
     except ValueError:
@@ -347,6 +348,10 @@ def handle(c, text):
     if t == 'hello':
         hello(c, msg)
         return
+    if t == 'bye':
+        # Leaving. Browsers also send a WebSocket close, but on Render it reaches us late (seconds,
+        # until the next ping), and an empty game would stay listed until then.
+        return True
     room = c.room
     if room is None or t not in RELAYED:
         return
@@ -421,7 +426,8 @@ def serve_client(rfile, sock, addr):
             if op == 0x9:                   # ping -> pong
                 c.send_frame(0xA, data)
             elif op == 0x1:
-                handle(c, data.decode('utf-8', 'replace'))
+                if handle(c, data.decode('utf-8', 'replace')):
+                    break
     except (ConnectionError, OSError, ValueError, struct.error):
         pass
     finally:
