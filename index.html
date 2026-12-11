@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Textscape</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <canvas id="screen" tabindex="0"></canvas>
+  <input type="file" id="importFile" accept=".json,application/json" hidden>
+  <div id="modal" hidden>
+    <div class="box">
+      <p id="modalMsg"></p>
+      <textarea id="modalText" spellcheck="false"></textarea>
+      <button id="modalClose" type="button">Close (Esc)</button>
+    </div>
+  </div>
+  <pre id="selftest-out" hidden></pre>
+  <noscript><p class="noscript">Textscape needs JavaScript.</p></noscript>
+
+  <!-- Classic scripts (not modules) so the page also works when opened straight from disk. -->
+  <script src="js/config.js"></script>
+  <script src="js/storage.js"></script>
+  <script src="js/input.js"></script>
+  <script src="js/tiles.js"></script>
+  <script src="js/level.js"></script>
+  <script src="js/objects.js"></script>
+  <script src="js/particles.js"></script>
+  <script src="js/player.js"></script>
+  <script src="js/render.js"></script>
+  <script src="js/levels/test.js"></script>
+  <script src="js/game.js"></script>
+  <script src="js/ui.js"></script>
+  <script src="js/controls.js"></script>
+  <script src="js/editor.js"></script>
+  <script src="js/net.js"></script>
+  <script src="js/p2p.js"></script>
+  <script src="js/selftest.js"></script>
+</body>
+</html>

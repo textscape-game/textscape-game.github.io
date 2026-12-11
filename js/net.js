@@ -1,0 +1,728 @@
+'use strict';
+// Multiplayer. One player hosts a game and gets a short code; friends join with the code (or an
+// invite link), or pick it from the list of public games. A game is either
+//  - a room on the online server (server.py, hosted on Render): 4-character codes, public or
+//    private; or
+//  - peer-to-peer (js/p2p.js): the host's own browser is the room. 5-character codes, joined by
+//    code or link only. Used when there is no online server, or it can't be reached.
+// Every game runs its own physics and only shares where its player is, so other players are
+// "ghosts": you see them in your room but can't touch them.
+G.Net = (function () {
+  const CFG = G.CFG, K = CFG.COLORS;
+  const PROTOCOL = 2;               // must match server.py
+  const SEND_EVERY = 0.05;          // 20 position updates per second
+  const DELAY = 0.1;                // draw others 0.1 s in the past, so there is always an update to blend toward
+  const GIVE_UP = 90;               // seconds of trying: a sleeping free server can take a minute to wake up
+  const RETRY_EVERY = 2;
+  const SLOW = 3;                   // an attempt still waiting after this long: the server is probably waking up
+  const FAST = 4;                   // a check on the server that fails sooner was refused or blocked (a sleeping server is slow)...
+  const FAST_FAILS = 3;             // ...and this many in a row: it can't be reached from here
+  const LEVEL_TIMEOUT = 6;
+  const MAX_LEVEL_CHARS = 500000;   // server.py drops (and disconnects) anything over 512 KB
+  const LIST_EVERY = 4;             // refresh the public games list this often, while the screen is open
+  const KEEP_AWAKE = 240;           // in a game: poke the server now and then so it never dozes off
+  const NOPE = {
+    'no-room': (code) => 'There is no game with the code ' + code + '. Check the code?',
+    full: () => 'That game is full.',
+    busy: () => (mode === 'p2p' ? 'Could not start a game right now. Try again.' : 'The server is full right now. Try again in a bit.'),
+    old: () => (mode === 'p2p' ? 'The host has a different version of the game. Reload the page, both of you.'
+      : 'The server runs a newer version of the game. Reload the page.'),
+    blocked: () => 'Found the game, but could not connect to its host. This network may block peer-to-peer games.',
+    slow: () => 'Too many wrong codes from here. Wait a minute and try again.',
+  };
+
+  // status: off | connecting | on | reconnecting (dropped out of a game, getting back in)
+  let ws = null, status = 'off', myId = 0, error = '';
+  let mode = 'server';              // how this game connects: 'server' or 'p2p' (then ws is a G.P2P link)
+  let want = null;                  // what we are trying to do: { host: true, public } or { code }
+  let room = null;                  // the game we are in: { code, public, name, p2p }
+  let tryStart = 0, tryAt = 0, awakeT = 0;
+  let attempt = 0, fails = 0;       // fails: quick failures in a row (see probeServer)
+  const probe = { busy: false, at: 0, next: 0 };
+  const players = new Map();        // id -> remote player
+  // Players you muted: you don't see their chat, their ghost or their finishes, and they can't
+  // fetch your level. Only on your side, and only until the connection starts over (ids change).
+  const muted = new Set();
+  function forgetPlayers() { players.clear(); muted.clear(); }
+  const feed = [];                  // recent messages: { text, color, t }
+  const received = new Map();       // levels other players sent us: netKey -> level
+  const games = { list: [], max: 16, state: 'idle', busy: false, at: -1e9, started: 0 };   // public games
+  let sendT = 0, lastSent = '', lastSentT = 0, pendingGo = null, cfg = null;
+
+  const now = () => performance.now() / 1000;
+  const cleanText = (s, n) => G.toAscii(s).slice(0, n);
+  const cleanName = (s) => cleanText(s, 12).trim();
+  const cleanColor = (c) => G.hexColor(c) || '#e8e8e8';
+  const cleanCode = (s) => {
+    const c = String(s == null ? '' : s).toUpperCase().replace(/[^A-Z0-9]/g, '');
+    return c.length >= 4 && c.length <= 8 ? c : '';
+  };
+
+  // ---------- where the server is ----------
+  // ?server=... in the page address, else CFG.NET_SERVER, else the site the page came from, if
+  // that site is a Textscape server (a page on a plain web host has none: games go peer-to-peer).
+  const fromSite = /^https?:$/.test(location.protocol);
+  let siteServer = null;            // does the page's own site run server.py? null: not known yet
+  const isServer = (r) => (r.ok ? r.text() : Promise.resolve('')).then((t) => /^ok/.test(t));   // /health says "ok"
+  if (fromSite) {
+    try {
+      fetch(location.origin + '/health', { cache: 'no-store' }).then(isServer)
+        .then((yes) => { siteServer = yes; }, () => { siteServer = false; });
+    } catch (e) { siteServer = false; }
+  }
+  function server() {
+    let s = G.devParam('server');   // (testing only: see G.devParam)
+    s = String(s || CFG.NET_SERVER || (fromSite && siteServer !== false ? location.origin : '')).trim().replace(/\/+$/, '');
+    if (!s) return '';
+    if (!/^[a-z]+:\/\//i.test(s)) s = (/^(localhost|127\.|10\.|192\.168\.)/.test(s) ? 'http://' : 'https://') + s;
+    return s.replace(/^ws(s?):/i, 'http$1:');
+  }
+  const wsUrl = (base) => base.replace(/^http/i, 'ws') + '/ws';
+  function poke() {                 // any request wakes a sleeping server and keeps it up
+    const base = server();
+    if (!base) return;
+    try { fetch(base + '/health', { mode: 'no-cors', cache: 'no-store' }).catch(() => {}); } catch (e) { /* ignore */ }
+  }
+
+  // ---------- settings: name, public/private (your color is in Options) ----------
+  function conf() {
+    if (!cfg) {
+      const s = G.Store.get('net', {}) || {};
+      cfg = { name: cleanName(s.name) || 'player' + Math.floor(10 + Math.random() * 90), public: s.public === true };
+      saveConf();             // keep the random name from now on
+    }
+    return cfg;
+  }
+  function saveConf() { G.Store.set('net', { name: cfg.name, public: cfg.public }); }
+  function myColor() { return G.hexColor(G.Settings && G.Settings.color) || K.player; }
+  function sendLook() { send({ t: 'hello', v: PROTOCOL, name: conf().name, color: myColor() }); }
+  function setName(n) {
+    n = cleanName(n);
+    if (!/[A-Za-z0-9]/.test(n)) return false;
+    conf().name = n; saveConf();
+    if (status === 'on') sendLook();
+    return true;
+  }
+  function setPublic(v) { conf().public = !!v; saveConf(); }
+  function lookChanged() { if (status === 'on') sendLook(); }    // Options changed your color
+
+  // ---------- connection ----------
+  const p2pOk = () => !!(G.P2P && G.P2P.supported);
+  function host(pub) { begin({ host: true, public: !!pub }); }
+  function join(code) {
+    const c = cleanCode(code);
+    if (!c) { error = 'A room code is 4 or 5 letters or digits, like KQ7X.'; return false; }
+    if (room && room.code === c && status !== 'off') return true;   // already there
+    begin({ code: c });
+    return true;
+  }
+  function begin(w) {
+    stop('');                       // leave whatever game we were in
+    // Hosting: on the online server if there is one, else peer-to-peer. Joining: the code's
+    // length says which kind of game it is.
+    const p2pCode = !!(w.code && G.P2P && G.P2P.isCode(w.code));
+    if (w.code && !p2pCode && !server()) {
+      error = 'Codes with 4 characters are games on the online server, and there is none here. Peer-to-peer codes have 5.';
+      return;
+    }
+    mode = (w.host ? !server() : p2pCode) ? 'p2p' : 'server';
+    if (mode === 'p2p' && !p2pOk()) { error = 'This browser cannot do peer-to-peer games.'; return; }
+    want = w;
+    status = 'connecting'; tryStart = now(); tryAt = 0;
+    newAttempt();
+    openSocket();
+  }
+  function newAttempt() { attempt++; fails = 0; probe.busy = false; probe.next = 0; }
+  function openSocket() {
+    let sock;
+    if (mode === 'p2p') sock = G.P2P.open(p2pWhat());
+    else {
+      try { sock = new WebSocket(wsUrl(server())); } catch (e) { stop('That server address does not look right: ' + server()); return; }
+    }
+    ws = sock;
+    sock.onopen = () => { if (ws === sock) send(helloMsg()); };
+    sock.onmessage = (e) => { if (ws === sock && typeof e.data === 'string') onMessage(e.data); };
+    sock.onclose = () => {
+      if (ws !== sock) return;
+      ws = null; myId = 0; forgetPlayers(); pendingGo = null;
+      if (status === 'on') {        // dropped out of a game: get back into the same one
+        status = 'reconnecting'; tryStart = now(); tryAt = now() + 1;
+        say(sock.hostLeft ? 'the host left - carrying on without them...' : 'lost the connection - reconnecting...', K.warn);
+      } else if (status !== 'off') {
+        tryAt = now() + RETRY_EVERY;   // not through yet: try again (the server may still be waking up)
+        if (mode === 'p2p') {          // a few times in a row the matchmaker couldn't be reached: stop
+          fails = sock.unreachable ? fails + 1 : 0;
+          if (status === 'connecting' && fails >= FAST_FAILS) unreachable();
+        }
+      }
+    };
+  }
+  // While getting through to the online server, ask now and then whether it answers at all. A
+  // sleeping free server is slow to answer; refused or blocked fails fast, and a few of those in a
+  // row mean it can't be reached from here. (The WebSocket can't tell: browsers hold back retries
+  // of one that failed.)
+  function probeServer() {
+    const a = attempt, t0 = now();
+    probe.busy = true; probe.at = t0;
+    let p;
+    try { p = fetch(server() + '/health', { cache: 'no-store' }).then(isServer); } catch (e) { p = Promise.reject(e); }
+    // anything but our server's "ok" (an error page, a school filter, nothing at all) counts as a failure
+    p.then((ok) => { if (a === attempt) fails = ok ? 0 : fails + 1; },
+      () => { if (a === attempt) fails = now() - t0 < FAST ? fails + 1 : 0; })
+      .finally(() => {
+        if (a !== attempt) return;
+        probe.busy = false; probe.next = now() + RETRY_EVERY;
+        if (status === 'connecting' && mode === 'server' && fails >= FAST_FAILS) unreachable();
+      });
+  }
+  // what a peer-to-peer link should do (see G.P2P.open)
+  function p2pWhat() {
+    if (room) return { code: room.code, remake: true, rname: room.name };
+    if (want && want.host) return { host: true, name: conf().name };
+    return { code: want ? want.code : '' };
+  }
+  function unreachable() {
+    if (mode === 'server' && want && want.host && p2pOk()) { toP2P("can't reach the online server - going peer-to-peer"); return; }
+    stop(mode === 'p2p' ? 'Could not reach the peer-to-peer matchmaker. This network may block it.'
+      : 'Could not reach the online server. This network may block it, or it is down.');
+  }
+  // hosting, and the online server can't take the game: host it peer-to-peer instead
+  function toP2P(why) {
+    const s = ws;
+    ws = null;
+    if (s) { try { s.close(); } catch (e) { /* ignore */ } }
+    mode = 'p2p'; tryStart = now(); tryAt = 0;   // tick() opens it
+    newAttempt();
+    say(why, K.warn);
+  }
+  function helloMsg() {
+    const m = { t: 'hello', v: PROTOCOL, name: conf().name, color: myColor() };
+    // getting back in: if the server restarted in between, this opens the room again under the same code
+    if (room) return Object.assign(m, { room: room.code, remake: true, public: room.public, rname: room.name });
+    if (want && want.host) return Object.assign(m, { create: true, public: want.public });
+    return Object.assign(m, { room: want ? want.code : '' });
+  }
+  // stop everything; msg (if any) is shown as the reason
+  function stop(msg) {
+    const s = ws;
+    ws = null;
+    if (s) { try { s.close(); } catch (e) { /* ignore */ } }
+    status = 'off'; myId = 0; forgetPlayers(); pendingGo = null; want = null; room = null;
+    error = msg || '';
+  }
+  function leave() {
+    const was = status === 'on' || status === 'reconnecting';
+    stop('');
+    if (was) say('left the game', K.textDim);
+  }
+  function send(o) {
+    if (ws && ws.readyState === 1) { try { ws.send(JSON.stringify(o)); } catch (e) { /* closing */ } }
+  }
+
+  function onMessage(raw) {
+    let m;
+    try { m = JSON.parse(raw); } catch (e) { return; }
+    if (!m || typeof m !== 'object') return;
+    switch (m.t) {
+      case 'welcome': {
+        const again = !!room;
+        myId = m.id | 0; status = 'on'; error = ''; forgetPlayers(); want = null;
+        room = { code: cleanCode(m.room), public: m.public === true, name: cleanText(m.name, 24) || 'a game', p2p: mode === 'p2p' };
+        for (const p of Array.isArray(m.players) ? m.players : []) addPlayer(p);
+        const n = players.size;
+        if (again) say('reconnected', K.good);
+        else if (!n) say('hosting a ' + kind() + ' game - code ' + room.code, K.good);
+        else say('joined ' + room.name + ' - ' + n + (n > 1 ? ' others' : ' other') + ' here', K.good);
+        lastSent = ''; awakeT = now();
+        break;
+      }
+      case 'nope': {
+        if (m.why === 'busy' && mode === 'server' && status === 'connecting' && want && want.host && p2pOk()) {
+          toP2P('the online server is full - going peer-to-peer');
+          break;
+        }
+        const code = want && want.code ? want.code : room ? room.code : '';
+        const was = status === 'reconnecting';
+        stop((NOPE[m.why] || (() => 'The server said no (' + cleanText(m.why, 20) + ').'))(code));
+        if (was) say('could not get back into the game', K.warn);
+        break;
+      }
+      case 'join': { const p = addPlayer(m); if (p) say(p.name + ' joined', K.good); break; }
+      case 'leave': {
+        const p = players.get(m.id);
+        if (p) { say(p.name + ' left', K.textDim); players.delete(m.id); muted.delete(m.id); }
+        break;
+      }
+      case 'name': {
+        const p = players.get(m.id);
+        if (p) { p.name = cleanName(m.name) || p.name; p.color = cleanColor(m.color); }
+        break;
+      }
+      case 'st': onState(m); break;
+      case 'ev': if (!muted.has(m.id)) onEvent(m); break;
+      case 'chat': {
+        const p = players.get(m.id);
+        if (p && !muted.has(m.id)) say(p.name + ': ' + cleanText(m.m, 100), p.color, 10);
+        break;
+      }
+      case 'lvreq': if (!muted.has(m.id)) onLevelRequest(m); break;
+      case 'lvdata': onLevelData(m); break;
+    }
+  }
+
+  // ---------- the public games list (fetched while the Multiplayer screen is open) ----------
+  function refreshGames(force) {
+    const base = server();
+    if (!base || games.busy || (!force && now() - games.at < LIST_EVERY)) return;
+    games.busy = true; games.started = now();
+    let ctl = null;
+    try { ctl = new AbortController(); } catch (e) { /* old browser: no timeout */ }
+    const timer = setTimeout(() => { if (ctl) ctl.abort(); }, (GIVE_UP - 10) * 1000);
+    fetch(base + '/rooms', { cache: 'no-store', signal: ctl ? ctl.signal : undefined })
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status))))
+      .then((j) => {
+        games.list = (Array.isArray(j && j.rooms) ? j.rooms : []).slice(0, 40)
+          .map((g) => ({ code: cleanCode(g && g.code), name: cleanText(g && g.name, 24) || 'a game', n: (g && g.n) | 0 }))
+          .filter((g) => g.code);
+        games.max = (j.max | 0) || 16;
+        games.state = 'ok';
+      })
+      .catch(() => { games.state = 'err'; games.list = []; })
+      .finally(() => { clearTimeout(timer); games.busy = false; games.at = now(); });
+  }
+  function gamesText() {
+    if (!server()) return '';
+    if (games.state === 'ok') return games.list.length ? '' : 'no public games right now';
+    if (games.busy && now() - games.started > SLOW) return 'waking up the server (up to a minute)...';
+    if (games.state === 'err' && !games.busy) return 'could not reach the server - trying again...';
+    return 'looking for public games...';
+  }
+
+  // ---------- invite links: the page address plus ?room=CODE ----------
+  function inviteLink() {
+    if (!room || !/^https?:$/.test(location.protocol)) return '';   // opened from a file: no link to share
+    let keep = '';                  // testing options travel along, where they count at all (this computer)
+    for (const k of ['server', 'signal']) if (G.devParam(k)) keep += '&' + k + '=' + encodeURIComponent(G.devParam(k));
+    return location.origin + location.pathname + '?room=' + room.code + keep;
+  }
+  function copyInvite() {
+    const link = inviteLink();
+    if (!link) return;
+    const show = () => G.UI.showModal('Send this link to your friends (it is selected: Ctrl+C / Cmd+C copies it).', link);
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(link).then(() => say('invite link copied', K.good), show);
+        return;
+      }
+    } catch (e) { /* fall through */ }
+    show();
+  }
+
+  // ---------- other players ----------
+  function addPlayer(p) {
+    const id = p.id | 0;
+    if (!id || id === myId) return null;
+    let r = players.get(id);
+    if (!r) {
+      r = {
+        id, name: '', color: '', lv: null, ln: '', r: 0, rn: '', snaps: [], rx: null, ry: null, dead: false, deaths: 0,
+        drawX() { return this.rx; }, drawY() { return this.ry; },
+      };
+      players.set(id, r);
+    }
+    r.name = cleanName(p.name) || r.name || 'player' + id;
+    r.color = cleanColor(p.color || r.color);
+    return r;
+  }
+  function onState(m) {
+    const p = players.get(m.id) || addPlayer({ id: m.id });
+    if (!p) return;
+    const lv = typeof m.lv === 'string' ? m.lv.slice(0, 80) : null;
+    const rm = m.r | 0;
+    if (p.lv !== lv || p.r !== rm) { p.snaps = []; p.rx = null; }
+    p.lv = lv; p.r = rm;
+    p.ln = cleanText(m.ln, 40); p.rn = cleanText(m.rn, 40);
+    p.deaths = m.d | 0;
+    if (lv && typeof m.x === 'number' && typeof m.y === 'number' && isFinite(m.x) && isFinite(m.y)) {
+      const dead = m.s === 'x';
+      const last = p.snaps[p.snaps.length - 1];
+      // a respawn is a jump, not a slide: don't blend across it
+      if (last && ((last.dead && !dead) || Math.hypot(m.x - last.x, m.y - last.y) > 40)) p.snaps = [];
+      p.snaps.push({ t: now(), x: m.x, y: m.y, dead });
+      if (p.snaps.length > 12) p.snaps.shift();
+    }
+  }
+  // where p was at time t (seconds), blended between the updates around it
+  function place(p, t) {
+    const s = p.snaps;
+    if (!s.length) { p.rx = null; return; }
+    let i = s.length - 1;
+    while (i > 0 && s[i].t > t) i--;
+    const a = s[i], b = s[i + 1];
+    p.dead = a.dead;
+    if (!b || t <= a.t) { p.rx = a.x; p.ry = a.y; return; }
+    const k = Math.min(1, (t - a.t) / (b.t - a.t || 1));
+    p.rx = a.x + (b.x - a.x) * k; p.ry = a.y + (b.y - a.y) * k;
+  }
+  function othersIn(key, rm) {
+    if (status !== 'on' || !key) return null;
+    const out = [];
+    for (const p of players.values()) if (p.lv === key && p.r === rm && p.rx != null && !muted.has(p.id)) out.push(p);
+    return out;
+  }
+  function mute(p) {
+    if (!players.has(p.id)) return;
+    if (muted.delete(p.id)) say('unmuted ' + p.name, K.textDim);
+    else { muted.add(p.id); say('muted ' + p.name + ": you won't see their chat or ghost", K.textDim); }
+  }
+  const isMuted = (p) => muted.has(p.id);
+
+  // ---------- what we send ----------
+  // Levels are matched by content: built-in ones by name, others by a hash of their maps,
+  // so two players with the same custom level see each other in it.
+  function levelKey(level, key) {
+    if (key && key.startsWith('b:')) return key;
+    const s = JSON.stringify((level.rooms || []).map(r => r.map));
+    let h = 0x811c9dc5;
+    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return 'h:' + (h >>> 0).toString(36) + s.length.toString(36);
+  }
+  // in a level right now? (the pause menu and the screens opened from it count)
+  function inLevel() {
+    const S = G.Play.state, sc = G.Game.scene, cur = G.Game.current;
+    if (!S.room || !S.player || !S.netKey || S.done) return false;
+    return sc === 'play' || sc === 'pause' || !!(cur && cur.back === 'pause');
+  }
+  function myState() {
+    if (!inLevel()) return { t: 'st', lv: null };
+    const S = G.Play.state, p = S.player;
+    return {
+      t: 'st', lv: S.netKey, ln: S.level.name, r: S.roomIndex, rn: S.room.name || '',
+      x: Math.round(p.exactX * 10) / 10, y: Math.round(p.exactY * 10) / 10,
+      s: p.state === 'dead' ? 'x' : p.state[0], d: S.run.deaths,
+    };
+  }
+
+  function tick(dt) {
+    for (let i = feed.length - 1; i >= 0; i--) { feed[i].t -= dt; if (feed[i].t <= 0) feed.splice(i, 1); }
+    const t = now();
+    if (status === 'connecting' || status === 'reconnecting') {
+      if (t - tryStart > GIVE_UP) {
+        const was = status === 'reconnecting';
+        if (!was && mode === 'server' && want && want.host && p2pOk()) { toP2P('the server is not answering - going peer-to-peer'); return; }
+        stop(was ? 'Lost the connection to the game.'
+          : mode === 'p2p' ? 'Could not connect. Check the internet connection, or try again later.'
+            : 'Could not reach the online server. Check the internet connection, or try again later.');
+        if (was) say('could not get back into the game', K.warn);
+        return;
+      }
+      if (status === 'connecting' && mode === 'server' && !probe.busy && t >= probe.next) probeServer();
+      if (status !== 'off' && !ws && t >= tryAt) openSocket();
+      return;
+    }
+    if (status !== 'on') return;
+    if (t - awakeT > KEEP_AWAKE) { awakeT = t; if (mode === 'server') poke(); }
+    if (pendingGo && t - pendingGo.t > LEVEL_TIMEOUT) {
+      say('no answer from ' + pendingGo.name + ' about their level', K.warn);
+      pendingGo = null;
+    }
+    for (const p of players.values()) place(p, t - DELAY);
+    sendT -= dt;
+    if (sendT > 0) return;
+    sendT = SEND_EVERY;
+    const str = JSON.stringify(myState());
+    if (str !== lastSent || t - lastSentT > 1) {      // standing still: only a heartbeat
+      lastSent = str; lastSentT = t;
+      if (ws && ws.readyState === 1) ws.send(str);
+    }
+  }
+
+  // ---------- events, chat, following a friend ----------
+  function event(e) { if (status === 'on') send(Object.assign({ t: 'ev' }, e)); }
+  function onEvent(m) {
+    const p = players.get(m.id);
+    if (!p || m.k !== 'finish') return;
+    say(p.name + ' finished ' + cleanText(m.ln, 26) + ' in ' + G.fmtTime(+m.time) + (m.assisted ? ' (assist)' : ''), p.color, 8);
+  }
+  function chatPrompt() {
+    if (status !== 'on' || G.UI.asking()) return;
+    G.UI.ask('Say:', '', 100, (line) => {
+      if (!line || status !== 'on') return;
+      send({ t: 'chat', m: line });
+      say(conf().name + ': ' + line, myColor(), 10);
+    }, 'send');
+  }
+  function where(p) {
+    if (!p.lv) return 'in the menus';
+    return (p.ln || 'a level') + ' - ' + (p.rn || 'room ' + (p.r + 1));
+  }
+  function play(level, key, netKey, rm) {
+    G.Game.setScene('play', { level, key, netKey, startRoom: G.clamp(rm, 0, level.rooms.length - 1) });
+  }
+  // Start playing in the level and room where player p is.
+  function goTo(p) {
+    if (!p.lv) { say(p.name + ' is in the menus right now', K.textDim); return; }
+    const builtin = G.TEST_LEVELS.find(l => 'b:' + l.name === p.lv);
+    if (builtin) return play(builtin, p.lv, p.lv, p.r);
+    const mine = G.Custom.list().find(l => levelKey(l, 'c:' + l.id) === p.lv);
+    if (mine) return play(mine, 'c:' + mine.id, p.lv, p.r);
+    if (received.has(p.lv)) return play(received.get(p.lv), 'm:' + p.lv, p.lv, p.r);
+    pendingGo = { from: p.id, name: p.name, lv: p.lv, r: p.r, t: now() };
+    send({ t: 'lvreq', to: p.id, lv: p.lv });
+    say('asking ' + p.name + ' for their level...', K.textDim);
+  }
+  function onLevelRequest(m) {
+    const S = G.Play.state;
+    const reply = { t: 'lvdata', to: m.id | 0, lv: m.lv };
+    if (!S.level || S.netKey !== m.lv) { reply.err = 'they moved on'; send(reply); return; }
+    reply.level = {
+      name: S.level.name,
+      rooms: S.level.rooms.map(r => Object.assign({ name: r.name || '', map: r.map },
+        r.bottomExit ? { bottomExit: true } : {}, Array.isArray(r.hint) ? { hint: r.hint } : {})),
+    };
+    const str = JSON.stringify(reply);
+    if (str.length > MAX_LEVEL_CHARS) { send({ t: 'lvdata', to: reply.to, lv: m.lv, err: 'level too big to share' }); return; }
+    if (ws && ws.readyState === 1) ws.send(str);
+  }
+  function onLevelData(m) {
+    if (!pendingGo || pendingGo.from !== m.id || m.lv !== pendingGo.lv) return;
+    const go = pendingGo;
+    pendingGo = null;
+    if (m.err || !m.level) { say(go.name + ' could not send it: ' + cleanText(m.err || 'no data', 30), K.warn); return; }
+    let level;
+    try { level = G.Editor.sanitize(m.level); } catch (e) { say('their level could not be loaded: ' + e.message, K.warn); return; }
+    const v = G.Level.validateLevel(level);
+    if (v.errors.length) { say('their level has a problem: ' + v.errors[0], K.warn); return; }
+    level.name = cleanText(level.name, 28) + ' (shared)';
+    received.set(go.lv, level);
+    if (received.size > 8) received.delete(received.keys().next().value);
+    // still waiting on the Multiplayer screen? then go; otherwise don't yank them out of what they're doing
+    if (G.Game.scene !== 'multi') { say(go.name + "'s level arrived. Choose them again to go.", K.good); return; }
+    play(level, 'm:' + go.lv, go.lv, go.r);
+    say('playing ' + go.name + "'s level. Pause > Edit saves a copy.", K.good, 8);
+  }
+
+  // ---------- drawing ----------
+  function say(text, color, secs) {
+    text = cleanText(text, 200);
+    const W = 52;
+    while (text) {
+      let cut = text.length <= W ? text.length : text.lastIndexOf(' ', W);
+      if (cut <= 0) cut = Math.min(W, text.length);
+      feed.push({ text: text.slice(0, cut), color: color || K.text, t: secs || 6 });
+      const rest = text.slice(cut).trimStart();
+      text = rest ? '  ' + rest : '';
+    }
+    while (feed.length > 6) feed.shift();
+  }
+  function drawFeed(col, row, max) {
+    const R = G.Render;
+    const list = max ? feed.slice(-max) : feed;
+    list.forEach((f, i) => {
+      const a = G.clamp(f.t / 0.6, 0, 1);
+      R.fillCells(col, row + i, f.text.length + 2, 1, 'rgba(11,13,18,' + (0.75 * a).toFixed(2) + ')');
+      R.text(col + 1, row + i, f.text, f.color, a);
+    });
+  }
+  // in a level: messages on the left, a small tag at the bottom right (room code, players, chat key)
+  function drawHud() {
+    const R = G.Render;
+    drawFeed(0, CFG.VIEW_TOP + 4);
+    if (status !== 'on' && status !== 'reconnecting') return;
+    const tag = status === 'on' ? room.code + '  ' + (players.size + 1) + ' online  Enter chat' : 'reconnecting...';
+    const row = CFG.VIEW_TOP + CFG.VIEW_ROWS - 1;
+    R.fillCells(CFG.VIEW_COLS - tag.length - 2, row, tag.length + 2, 1, 'rgba(11,13,18,0.7)');
+    R.textRight(CFG.VIEW_COLS - 1, row, tag, status === 'on' ? K.good : K.warn, 0.8);
+  }
+  const kind = () => (room.p2p ? 'peer-to-peer' : room.public ? 'public' : 'private');
+  function statusText() {
+    const t = Math.floor(now() - tryStart);
+    if (status === 'on') return 'in ' + room.name + ' (' + kind() + ') - ' + (players.size + 1) + ' here';
+    if (status === 'reconnecting') return 'connection lost - reconnecting... ' + t + 's';
+    if (status === 'connecting') {
+      const secs = t >= SLOW ? ' ' + t + 's' : '';
+      if (mode === 'p2p') return ((ws && ws.phase) || 'connecting') + '...' + secs;
+      // the server is slow to answer: a free server that was asleep takes about a minute
+      return probe.busy && now() - probe.at >= SLOW ? 'waking up the server (up to a minute)...' + secs : 'connecting...' + secs;
+    }
+    return 'not in a game';
+  }
+
+  return {
+    conf, setName, setPublic, lookChanged, myColor, host, join, leave, tick, othersIn, levelKey,
+    event, chatPrompt, goTo, where, say, drawFeed, drawHud, statusText, mute, isMuted,
+    server, refreshGames, gamesText, inviteLink, copyInvite,
+    protocol: PROTOCOL,
+    get mode() { return mode; },
+    get connected() { return status === 'on'; },
+    get inGame() { return status === 'on' || status === 'reconnecting'; },
+    get status() { return status; },
+    get error() { return error; },
+    get room() { return room; },
+    get games() { return games.list; },
+    get gamesMax() { return games.max; },
+    get players() { return Array.from(players.values()); },
+    get id() { return myId; },
+    get feed() { return feed.map(f => f.text); },
+  };
+})();
+
+// ---------- the Multiplayer screen ----------
+(function () {
+  const CFG = G.CFG, K = CFG.COLORS, COLS = CFG.VIEW_COLS, ROWS = CFG.SCREEN_ROWS;
+  const N = G.Net;
+  const R = () => G.Render;
+  const COL_L = 8, COL_V = 27, TOP = 3, STATUS_ROW = 7, LIST_HEAD = 10, LIST_TOP = 11, LIST_ROWS = 5, IP_ROW = 16, BACK_ROW = 17;
+  // split a line at spaces so it fits in w columns
+  function wrap(s, w) {
+    const out = [];
+    while (s.length > w) {
+      let cut = s.lastIndexOf(' ', w);
+      if (cut <= 0) cut = w;
+      out.push(s.slice(0, cut));
+      s = s.slice(cut).trimStart();
+    }
+    out.push(s);
+    return out;
+  }
+
+  const scene = {
+    enter(arg) {
+      this.back = arg.back || 'title';
+      const ps = N.players;
+      this.sel = N.inGame ? (ps.length ? 'p' + ps[0].id : 'back') : 'host';
+      this.idx = 0; this.scroll = 0; this.msg = ''; this.msgT = 0;
+      if (arg.join && !N.join(arg.join)) this.flash(N.error);
+      N.refreshGames(true);
+    },
+    leaveTo() {
+      if (this.back === 'pause') G.Game.setScene('pause', { keep: true });
+      else G.Game.setScene('title');
+    },
+    flash(m) { this.msg = m; this.msgT = 3.5; },
+    items() {
+      const c = N.conf(), st = N.status;
+      const list = [{ key: 'name', label: 'Your name', action: () => this.editName() }];
+      if (N.inGame) {
+        if (N.inviteLink()) list.push({ key: 'invite', label: 'Copy invite link', action: () => N.copyInvite() });
+        list.push({ key: 'leave', label: 'Leave this game', action: () => N.leave() });
+        if (st === 'on') for (const p of N.players) list.push({ key: 'p' + p.id, player: p, action: () => N.goTo(p), change: () => N.mute(p) });
+      } else {
+        if (st === 'connecting') list.push({ key: 'cancel', label: 'Cancel', action: () => N.leave() });
+        else if (!N.server()) list.push({ key: 'host', label: 'Host a game', action: () => N.host(false) });   // peer-to-peer: code or link only
+        else list.push({ key: 'host', label: 'Host a game', toggle: c.public ? 'public' : 'private', change: () => N.setPublic(!c.public), action: () => N.host(c.public) });
+        list.push({ key: 'join', label: 'Join with a code', action: () => this.askCode() });
+        for (const g of N.games) list.push({ key: 'g' + g.code, game: g, action: () => N.join(g.code) });
+      }
+      list.push({ key: 'back', label: 'Back', action: () => this.leaveTo() });
+      return list;
+    },
+    editName() {
+      G.UI.ask('Your name:', N.conf().name, 12, (v) => {
+        if (v != null && !N.setName(v)) this.flash('A name needs at least one letter or digit.');
+      });
+    },
+    askCode() {
+      G.UI.ask('Room code:', '', 8, (v) => {
+        if (v && !N.join(v)) this.flash(N.error);
+      }, 'join');
+    },
+    update() {
+      if (this.msgT > 0) this.msgT -= CFG.DT;
+      if (!N.inGame) N.refreshGames();
+      if (G.UI.asking()) return;
+      const inp = G.Input.state;
+      if (inp.hit.back) { this.leaveTo(); return; }
+      const items = this.items();
+      let i = items.findIndex(it => it.key === this.sel);
+      if (i < 0) i = Math.min(this.idx, items.length - 1);   // that row went away (a player left, we joined...)
+      if (inp.rep.mUp) i = (i + items.length - 1) % items.length;
+      if (inp.rep.mDown) i = (i + 1) % items.length;
+      const it = items[i];
+      this.sel = it.key; this.idx = i;
+      if (it.change && (inp.rep.mLeft || inp.rep.mRight)) it.change(inp.rep.mRight ? 1 : -1);
+      else if (inp.hit.confirm) { if (it.action) it.action(); else if (it.change) it.change(1); }
+    },
+    // the scrolling list (players in the game, or public games): rows LIST_TOP.. LIST_TOP+LIST_ROWS-1
+    drawList(entries, drawRow) {
+      const r = R();
+      const si = entries.findIndex(it => it.key === this.sel);
+      if (si >= 0) {
+        if (si < this.scroll) this.scroll = si;
+        if (si >= this.scroll + LIST_ROWS) this.scroll = si - LIST_ROWS + 1;
+      }
+      this.scroll = G.clamp(this.scroll, 0, Math.max(0, entries.length - LIST_ROWS));
+      entries.slice(this.scroll, this.scroll + LIST_ROWS).forEach((it, i) => {
+        const row = LIST_TOP + i, sel = this.sel === it.key;
+        r.text(COL_L - 2, row, sel ? '>' : ' ', K.accent);
+        drawRow(it, row, sel);
+      });
+      if (this.scroll > 0) r.text(COLS - 3, LIST_TOP, '^', K.textDim);
+      if (this.scroll + LIST_ROWS < entries.length) r.text(COLS - 3, LIST_TOP + LIST_ROWS - 1, 'v', K.textDim);
+    },
+    draw() {
+      const r = R(), c = N.conf(), st = N.status;
+      if (this.back === 'pause') r.box(0, 0, COLS, ROWS);
+      r.textCenter(1, 'MULTIPLAYER', K.accent);
+      const items = this.items();
+      let row = TOP;
+      for (const it of items) {
+        if (it.player || it.game) continue;
+        const y = it.key === 'back' ? BACK_ROW : row++;
+        const sel = this.sel === it.key;
+        r.text(COL_L - 2, y, sel ? '>' : ' ', K.accent);
+        r.text(COL_L, y, it.label, sel ? K.accent : K.text);
+        if (it.key === 'name') {
+          r.text(COL_V, y, c.name, K.text);
+          r.text(COL_V + c.name.length + 2, y, '@', N.myColor());
+        }
+        if (it.toggle) r.text(COL_V, y, '< ' + it.toggle.padEnd(7) + ' >', sel ? K.text : K.textDim);
+      }
+
+      // status: what is going on, or why it didn't work
+      let lines, color;
+      if (st === 'off') {
+        lines = N.error ? [N.error] : N.server() ? ['Host a game, or join one with its code.']
+          : ['Host a game, or join one with its code or link.', 'No online server here: games go peer-to-peer.'];
+        color = N.error ? K.warn : K.textDim;
+      } else {
+        lines = [N.statusText()];
+        color = st === 'on' ? K.good : st === 'reconnecting' ? K.warn : K.accent;
+      }
+      if (N.inGame && N.room) lines.push('friends join with the code ' + N.room.code);
+      const wrapped = [].concat(...lines.map(l => wrap(l, COLS - 4))).slice(0, 2);
+      wrapped.forEach((l, i) => r.textCenter(STATUS_ROW + i, l, i && N.inGame ? K.accent : color));
+
+      if (N.inGame) {
+        const ps = items.filter(it => it.player);
+        r.text(4, LIST_HEAD, st !== 'on' ? '' : ps.length ? 'in this game  (Enter: go where they are)' : 'nobody else here yet', K.textDim);
+        this.drawList(ps, (it, y, sel) => {
+          const p = it.player, mut = N.isMuted(p);
+          r.text(COL_L, y, p.name, mut ? K.textDim : p.color);
+          r.text(COL_L + 14, y, (mut ? '(muted)' : N.where(p)).slice(0, COLS - COL_L - 17), sel ? K.text : K.textDim);
+        });
+      } else if (N.server()) {
+        const gs = items.filter(it => it.game);
+        const note = N.gamesText();
+        r.text(4, LIST_HEAD, gs.length ? 'public games  (Enter: join)' : 'public games', K.textDim);
+        if (note && !gs.length) r.text(COL_L, LIST_TOP, note, K.textDim);
+        this.drawList(gs, (it, y, sel) => {
+          const g = it.game;
+          r.text(COL_L, y, g.name, sel ? K.accent : K.text);
+          r.text(COL_L + 26, y, g.code, K.textDim);
+          r.textRight(COLS - 4, y, g.n + '/' + N.gamesMax, sel ? K.text : K.textDim);
+        });
+      }
+      // peer-to-peer games connect the players' browsers directly, so they can see each other's address
+      if (st === 'off' ? !N.server() : N.mode === 'p2p') r.textCenter(IP_ROW, "peer-to-peer: players can see each other's IP address", K.textDim);
+      N.drawFeed(2, 19, 2);
+      if (this.msgT > 0) r.textCenter(21, this.msg.slice(0, COLS - 2), K.warn);
+      const sel = items.find(it => it.key === this.sel);
+      r.textCenter(ROWS - 2, sel && sel.toggle ? 'Enter host   left/right public or private   Esc back'
+        : sel && sel.player ? 'Enter go there   left/right mute   Esc back' : 'Enter choose   Esc back', K.textDim);
+    },
+  };
+
+  G.Game.register('multi', scene);
+  G.Multi = scene;
+})();

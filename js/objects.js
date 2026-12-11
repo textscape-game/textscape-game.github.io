@@ -1,0 +1,201 @@
+'use strict';
+// Level objects. Each has update(dt, world) and render(view), where view.cell(x, y, ch, color, alpha)
+// draws one glyph whose cell's top-left corner is at world position (x, y).
+G.Objects = (function () {
+  const C = G.CFG.CELL;
+  const K = G.CFG.COLORS;
+  const O = G.CFG.OBJ;
+  const overlap = (...a) => G.Physics.overlap(...a);
+  const alive = (p) => p && p.state !== 'dead';
+
+  function crystal(cx, cy) {
+    return {
+      type: 'crystal', cx, cy, x: cx * C, y: cy * C, active: true, timer: 0, t: Math.random() * 6,
+      update(dt, world) {
+        this.t += dt;
+        if (!this.active) {
+          this.timer -= dt;
+          if (this.timer <= 0) { this.active = true; world.fx.sparkle(this.x + C / 2, this.y + C / 2, K.crystal, 5); }
+          return;
+        }
+        const p = world.player;
+        if (alive(p) && overlap(p.x, p.y, p.w, p.h, this.x - 2, this.y - 2, C + 4, C + 4) && p.useRefill(world)) {
+          this.active = false;
+          this.timer = O.CRYSTAL_RESPAWN;
+          world.freeze(0.05);
+          world.fx.burst(this.x + C / 2, this.y + C / 2, K.crystal, ['+', 'x', '.'], 10, 90);
+        }
+      },
+      render(v) {
+        if (!this.active) { v.cell(this.x, this.y, '.', K.crystalOff); return; }
+        const bob = Math.sin(this.t * 3) * 1.2;
+        v.cell(this.x, this.y + bob, (Math.floor(this.t * 2.5) % 4 === 0) ? 'x' : '+', K.crystal);
+      },
+    };
+  }
+
+  function spring(cx, cy) {
+    return {
+      type: 'spring', cx, cy, x: cx * C, y: cy * C, cool: 0,
+      update(dt, world) {
+        if (this.cool > 0) this.cool -= dt;
+        const p = world.player;
+        if (!alive(p) || this.cool > 0) return;
+        if (p.vy >= 0 && overlap(p.x, p.y, p.w, p.h, this.x, this.y + 3, C, C - 3)) {
+          p.springBounce(world);
+          this.cool = 0.25;
+          world.shake(1, 0.1);
+          world.fx.dust(this.x + C / 2, this.y + C, 5, 0);
+        }
+      },
+      render(v) {
+        v.cell(this.x, this.y, this.cool > 0.12 ? '_' : 'T', K.spring);
+      },
+    };
+  }
+
+  // Crumble blocks shake when touched, fall apart, and come back after O.CRUMBLE_GONE seconds.
+  // Coming back is animated (look only): for the last O.CRUMBLE_REFORM seconds the pieces fly
+  // back up from where the debris fell, swirl into place and the block fades in, then it flashes
+  // once as it turns solid. Only that last moment changes the map, the same as before.
+  const POP = 0.2;                 // the flash and slight swell when it turns solid
+  const POP_COLOR = '#fff2dc';
+  function crumble(cells) {
+    // three pieces per cell, each with its own start spot, swirl and delay (fixed, so they don't flicker)
+    const pieces = cells.map(([x, y]) => [0, 1, 2].map((j) => {
+      const a = G.hash2(x * 5 + j * 17, y * 11 + j * 3);
+      const b = G.hash2(y * 7 + j * 29, x * 13 + j);
+      const c = G.hash2(x + j * 41, y * 19 + 7);
+      return {
+        dx: (a - 0.5) * 2.6 * C,                            // spread sideways
+        dy: (0.6 + b * 1.6) * C,                            // lying below the block, where the debris fell
+        swirl: (c < 0.5 ? -1 : 1) * (0.25 + c * 0.4) * C,   // sideways bulge on the way up
+        delay: c * 0.3,                                     // fraction of the reform time
+        ch: ['.', ',', "'"][j],
+      };
+    }));
+    return {
+      type: 'crumble', cells, state: 'solid', timer: 0, t: 0, pop: 0,
+      touched(p) {
+        for (const [x, y] of this.cells) {
+          const bx = x * C, by = y * C;
+          if (p.onGround && overlap(p.x, p.y + 1, p.w, p.h, bx, by, C, C)) return true;
+          if (p.state === 'climb' && overlap(p.x + p.facing, p.y, p.w, p.h, bx, by, C, C)) return true;
+        }
+        return false;
+      },
+      update(dt, world) {
+        const p = world.player, room = world.room;
+        this.t += dt;
+        if (this.pop > 0) this.pop -= dt;
+        if (this.state === 'solid') {
+          if (alive(p) && this.touched(p)) { this.state = 'shaking'; this.timer = O.CRUMBLE_SHAKE; }
+        } else if (this.state === 'shaking') {
+          this.timer -= dt;
+          if (this.timer <= 0) {
+            this.state = 'gone';
+            this.timer = O.CRUMBLE_GONE;
+            for (const [x, y] of this.cells) { room.grid[y][x] = ' '; world.fx.crumble(x * C + C / 2, y * C + C / 2); }
+          }
+        } else if (this.state === 'gone') {
+          this.timer -= dt;
+          if (this.timer <= 0) {
+            const blocked = alive(p) && this.cells.some(([x, y]) => overlap(p.x, p.y, p.w, p.h, x * C, y * C, C, C));
+            if (!blocked) {
+              this.state = 'solid';
+              this.pop = POP;
+              for (const [x, y] of this.cells) {
+                room.grid[y][x] = '%';
+                world.fx.burst(x * C + C / 2, y * C + C / 2, K.crumbleShake, ["'", '.'], 2, 35);
+              }
+            }
+          }
+        }
+      },
+      render(v) {
+        if (this.state === 'gone') { this.renderReform(v); return; }
+        const shaking = this.state === 'shaking';
+        const pop = this.pop > 0 ? this.pop / POP : 0;      // 1 -> 0 just after turning solid
+        const sc = 1 + 0.2 * pop;
+        for (const [x, y] of this.cells) {
+          const ox = shaking ? (Math.random() * 2 - 1) : 0;
+          const oy = shaking ? (Math.random() - 0.5) : 0;
+          v.cell(x * C + ox, y * C + oy, '%', shaking && Math.random() < 0.5 ? K.crumbleShake : K.crumble, 1, sc, sc);
+          if (pop > 0) v.cell(x * C, y * C, '%', POP_COLOR, pop * 0.8, sc, sc);
+        }
+      },
+      // broken: a faint mark, then (for the last CRUMBLE_REFORM seconds) the pieces coming back
+      renderReform(v) {
+        const k = O.CRUMBLE_REFORM > 0 ? G.clamp(1 - this.timer / O.CRUMBLE_REFORM, 0, 1) : 0;
+        const waiting = this.timer <= 0;                   // ready, but the player is in the way
+        this.cells.forEach(([x, y], i) => {
+          if (k < 1) v.cell(x * C, y * C, '.', K.crumbleGone, 1 - k);
+          if (k <= 0) return;
+          for (const pc of pieces[i]) {
+            // waiting: hover close by, wobbling, until there is room
+            const q = waiting ? 0.8 : G.clamp((k - pc.delay) / (1 - pc.delay), 0, 1);
+            if (q <= 0) continue;
+            const e = q * q * (3 - 2 * q);                   // ease in and out
+            let px = x * C + pc.dx * (1 - e) + Math.sin(e * Math.PI) * pc.swirl;
+            let py = y * C + pc.dy * (1 - e);
+            if (waiting) {
+              px += Math.sin(this.t * 9 + pc.delay * 20) * 1.2;
+              py += Math.cos(this.t * 7 + pc.delay * 30) * 1.2;
+            }
+            // fade in on the way, then hand over to the block as they arrive
+            const a = (0.35 + 0.65 * q) * (q > 0.85 ? 1 - (q - 0.85) / 0.15 * 0.7 : 1);
+            v.cell(px, py, q < 0.55 ? pc.ch : ':', K.crumble, waiting ? 0.6 : a);
+          }
+          const solidA = waiting ? 0.25 : G.clamp((k - 0.7) / 0.3, 0, 1) * 0.85;
+          if (solidA > 0) v.cell(x * C, y * C, '%', K.crumble, solidA);
+        });
+      },
+    };
+  }
+
+  function collectible(cx, cy, id, ghost) {
+    return {
+      type: 'collectible', id, ghost, x: cx * C, y: cy * C, hx: cx * C, hy: cy * C, px: cx * C, py: cy * C,
+      state: 'idle', t: Math.random() * 5, secureT: 0,
+      update(dt, world) {
+        this.t += dt;
+        this.px = this.x; this.py = this.y;
+        const p = world.player;
+        if (this.state === 'idle') {
+          if (alive(p) && overlap(p.x, p.y, p.w, p.h, this.hx - 2, this.hy - 2, C + 4, C + 4)) {
+            this.state = 'follow';
+            world.fx.sparkle(this.x + C / 2, this.y + C / 2, K.collectible, 6);
+          }
+        } else if (this.state === 'follow') {
+          if (!p) return;
+          const tx = p.x + p.w / 2 - C / 2 - p.facing * 10, ty = p.y - 8;
+          const k = 1 - Math.exp(-dt * 10);
+          this.x += (tx - this.x) * k;
+          this.y += (ty - this.y) * k;
+          if (alive(p) && p.onGround) {
+            this.secureT += dt;
+            if (this.secureT >= O.COLLECT_SECURE) this.secure(world);
+          } else {
+            this.secureT = 0;
+          }
+        }
+      },
+      secure(world) {
+        if (this.state === 'secured') return;
+        this.state = 'secured';
+        world.secure(this.id);
+        world.fx.burst(this.x + C / 2, this.y + C / 2, K.collectible, ['*', '+', '.'], 14, 80);
+      },
+      render(v) {
+        if (this.state === 'secured') return;
+        const ch = Math.sin(this.t * 4) > 0.85 ? '+' : '*';
+        const bob = this.state === 'idle' ? Math.sin(this.t * 3) * 1.2 : 0;
+        const a = v.a == null ? 1 : v.a;
+        const x = this.px + (this.x - this.px) * a, y = this.py + (this.y - this.py) * a;
+        v.cell(x, y + bob, ch, this.ghost && this.state === 'idle' ? K.collectibleGhost : K.collectible);
+      },
+    };
+  }
+
+  return { crystal, spring, crumble, collectible };
+})();

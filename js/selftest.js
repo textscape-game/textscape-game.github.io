@@ -1,0 +1,324 @@
+'use strict';
+// Scripted checks of the movement and the built-in levels. Open index.html?selftest,
+// or Options > Run self-test. Results also go to document.title and #selftest-out.
+G.SelfTest = (function () {
+  const CFG = G.CFG, C = CFG.CELL, DT = CFG.DT, P = CFG.P;
+  const KEYS = ['left', 'right', 'up', 'down', 'jump', 'dash', 'grab'];
+
+  function rowsOf(w, h, fn) {
+    const rows = [];
+    for (let y = 0; y < h; y++) { let s = ''; for (let x = 0; x < w; x++) s += fn(x, y); rows.push(s); }
+    return rows;
+  }
+  // closed box with a floor (rows >= floorY are wall)
+  function boxRoom(w, h, floorY, extra) {
+    return G.Level.build({ name: 'test', map: rowsOf(w, h, (x, y) => {
+      const e = extra && extra(x, y);
+      if (e) return e;
+      return (y === 0 || y >= floorY || x === 0 || x === w - 1) ? '#' : ' ';
+    }) }, { roomIndex: 0 });
+  }
+  function mkWorld(room, settings) {
+    const w = {
+      room, fx: new G.Particles(), dead: false, player: null, freezeT: 0,
+      settings: Object.assign({}, G.DEFAULT_SETTINGS, settings || {}),
+      freeze(t) { w.freezeT = Math.max(w.freezeT, t); }, shake() {}, onDeath() { w.dead = true; }, secure() {},
+    };
+    return w;
+  }
+  function mkPlayer(world, cx, cy) {
+    const pos = G.Level.spawnPos(world.room, cx, cy);
+    const p = new G.Player(pos.x, pos.y);
+    world.player = p;
+    return p;
+  }
+  // script(frame, player) returns the held keys for that frame. Freeze frames work like in
+  // the game: nothing moves, but presses are still buffered.
+  function sim(world, p, frames, script, each) {
+    let prev = {};
+    for (let f = 0; f < frames; f++) {
+      const held = script(f, p) || {};
+      const inp = { held: {}, hit: {} };
+      for (const k of KEYS) { inp.held[k] = !!held[k]; inp.hit[k] = !!held[k] && !prev[k]; }
+      prev = inp.held;
+      if (world.freezeT > 0) {
+        world.freezeT -= DT;
+        p.bufferInput(inp);
+      } else {
+        p.update(DT, inp, world);
+        for (const o of world.room.objects) o.update(DT, world);
+      }
+      if (each && each(f, p) === false) break;
+    }
+  }
+
+  function run() {
+    const results = [];
+    const T = (name, fn) => {
+      try {
+        const r = fn();
+        results.push({ name, pass: !!r.pass, info: r.info || '' });
+      } catch (e) {
+        results.push({ name, pass: false, info: 'error: ' + e.message });
+        console.error(e);
+      }
+    };
+
+    T('levels pass the checker', () => {
+      const errs = [];
+      G.TEST_LEVELS.forEach(lv => errs.push(...G.Level.validateLevel(lv).errors));
+      return { pass: errs.length === 0, info: errs.length ? errs[0] : G.TEST_LEVELS.length + ' levels ok' };
+    });
+
+    const jumpRise = (holdFrames) => {
+      const w = mkWorld(boxRoom(56, 22, 20)); const p = mkPlayer(w, 10, 19);
+      const y0 = p.y; let minY = p.y;
+      sim(w, p, 90, f => ({ jump: f < holdFrames }), (f, q) => { minY = Math.min(minY, q.y); });
+      return (y0 - minY) / C;
+    };
+    T('held jump ~3.5 rows', () => {
+      const r = jumpRise(90);
+      return { pass: r >= 3.0 && r <= 3.8, info: r.toFixed(2) + ' rows' };
+    });
+    T('tapped jump ~1.3 rows', () => {
+      const r = jumpRise(1);
+      return { pass: r >= 1.0 && r <= 1.7, info: r.toFixed(2) + ' rows' };
+    });
+
+    T('run speed ~11 cols/s', () => {
+      const w = mkWorld(boxRoom(56, 22, 20)); const p = mkPlayer(w, 3, 19);
+      let x30 = 0;
+      sim(w, p, 60, () => ({ right: true }), (f, q) => { if (f === 29) x30 = q.x; });
+      const speed = (p.x - x30) / (30 * DT) / C;
+      return { pass: speed >= 10.5 && speed <= 12, info: speed.toFixed(2) + ' cols/s' };
+    });
+
+    T('full speed / turn <= 3 frames', () => {
+      const w = mkWorld(boxRoom(56, 22, 20)); const p = mkPlayer(w, 20, 19);
+      let start = -1, turn = -1;
+      sim(w, p, 40, f => (f < 20 ? { right: true } : { left: true }), (f, q) => {
+        if (start < 0 && q.vx >= P.MAX_RUN) start = f + 1;
+        if (f >= 20 && turn < 0 && q.vx <= -P.MAX_RUN) turn = f - 19;
+      });
+      return { pass: start > 0 && start <= 3 && turn > 0 && turn <= 3, info: 'start ' + start + 'f, turn ' + turn + 'f' };
+    });
+
+    T('dash ~5 cells, 8 ways', () => {
+      const dirs = [[1, 0], [-1, 0], [0, -1], [0, 1], [1, -1], [-1, -1], [1, 1], [-1, 1]];
+      const bad = [];
+      let sample = '';
+      for (const [dx, dy] of dirs) {
+        const w = mkWorld(boxRoom(80, 60, 59)); const p = mkPlayer(w, 40, 30);
+        const x0 = p.x, y0 = p.y;
+        let wasDash = false, ex = 0, ey = 0;
+        const held = { left: dx < 0, right: dx > 0, up: dy < 0, down: dy > 0 };
+        sim(w, p, 30, f => Object.assign({ dash: f === 0 }, held), (f, q) => {
+          if (q.state === 'dash') wasDash = true;
+          else if (wasDash) { ex = q.x - x0; ey = q.y - y0; return false; }
+        });
+        const dist = Math.hypot(ex, ey) / C;
+        const okDir = Math.sign(ex) === dx && Math.sign(ey) === dy;
+        const ratio = dx && dy ? Math.abs(ex) / Math.abs(ey) : 1;
+        if (!wasDash || !okDir || dist < 4.5 || dist > 5.8 || ratio < 0.8 || ratio > 1.25) bad.push(dx + ',' + dy + '=' + dist.toFixed(1));
+        if (dx === 1 && dy === 0) sample = dist.toFixed(2) + ' cells';
+      }
+      return { pass: bad.length === 0, info: bad.length ? 'bad: ' + bad.join(' ') : sample };
+    });
+
+    T('no passing through walls', () => {
+      const w = mkWorld(boxRoom(56, 22, 20, (x, y) => (x === 30 && y > 0 && y < 20 ? '#' : null)), { airDashes: 0 });
+      const p = mkPlayer(w, 20, 19);
+      let ok = true;
+      sim(w, p, 150, f => ({ right: true, dash: f % 12 === 0, jump: f % 30 === 5 }), (f, q) => {
+        if (f % 20 === 10) q.vx = 4000;
+        if (q.x + q.w > 30 * C) ok = false;
+      });
+      return { pass: ok, info: ok ? 'stopped at x=' + p.x : 'went through at x=' + p.x };
+    });
+
+    T('wall jump pushes away', () => {
+      const w = mkWorld(boxRoom(56, 22, 20, (x, y) => (x === 30 && y > 0 && y < 20 ? '#' : null)));
+      const p = mkPlayer(w, 29, 10);
+      p.x = 30 * C - p.w;
+      const x0 = p.x;
+      let vx1 = 0;
+      sim(w, p, 10, f => ({ right: true, jump: f === 0 }), (f, q) => { if (f === 0) vx1 = q.vx; });
+      return { pass: vx1 < 0 && p.x < x0 - 4, info: 'vx ' + vx1.toFixed(0) + ', moved ' + (p.x - x0) };
+    });
+
+    T('stamina drains, refills', () => {
+      const w = mkWorld(boxRoom(56, 22, 20, (x, y) => (x === 30 && y > 0 && y < 20 ? '#' : null)));
+      const p = mkPlayer(w, 29, 10);
+      p.x = 30 * C - p.w;
+      let climbed = false;
+      sim(w, p, 60, () => ({ grab: true, right: true }), (f, q) => { if (q.state === 'climb') climbed = true; });
+      const after = p.stamina;
+      sim(w, p, 120, () => ({}));
+      return { pass: climbed && after < P.STAMINA_MAX - 5 && p.stamina === P.STAMINA_MAX, info: after.toFixed(0) + ' then ' + p.stamina.toFixed(0) };
+    });
+
+    const wallRoom = () => boxRoom(56, 40, 38, (x, y) => (x === 30 && y > 0 && y < 38 ? '#' : null));
+    // jump at a tall wall and grab it; returns the world and player, clinging
+    const grabWall = () => {
+      const w = mkWorld(wallRoom()); const p = mkPlayer(w, 28, 37);
+      sim(w, p, 40, f => ({ right: true, jump: f < 12, grab: f > 8 }), (f, q) => q.state !== 'climb');
+      return { w, p };
+    };
+    T('grab holds, up does not climb', () => {
+      const { w, p } = grabWall();
+      if (p.state !== 'climb') return { pass: false, info: 'did not grab' };
+      const y0 = p.y;
+      sim(w, p, 60, () => ({ grab: true, up: true, right: true }));
+      return { pass: p.state === 'climb' && p.y >= y0 - 1, info: 'moved ' + (y0 - p.y) + ' units up' };
+    });
+    T('climb-jump hops up the wall', () => {
+      const { w, p } = grabWall();
+      if (p.state !== 'climb') return { pass: false, info: 'did not grab' };
+      const y0 = p.y, s0 = p.stamina;
+      let minY = p.y;
+      sim(w, p, 40, f => ({ grab: true, jump: f < 20 }), (f, q) => { minY = Math.min(minY, q.y); });
+      const rows = (y0 - minY) / C;
+      return { pass: rows > 3 && s0 - p.stamina >= P.CLIMB_JUMP_COST - 1, info: rows.toFixed(1) + ' rows, -' + (s0 - p.stamina).toFixed(0) + ' stamina' };
+    });
+    T('hanging on runs out, lets go', () => {
+      const { w, p } = grabWall();
+      let letGo = -1;
+      sim(w, p, 900, () => ({ grab: true, right: true }), (f, q) => { if (q.state !== 'climb') { letGo = f; return false; } });
+      const secs = letGo * DT;
+      return { pass: letGo > 0 && p.stamina <= 0 && secs > 9 && secs < 13, info: 'let go after ' + secs.toFixed(1) + ' s' };
+    });
+
+    T('re-dash after crystal is kept', () => {
+      // dash right into a crystal, press dash again right away (during freeze/cooldown):
+      // the second dash must still happen
+      const w = mkWorld(boxRoom(80, 30, 28, (x, y) => (x === 24 && y === 10 ? '+' : null)));
+      const p = mkPlayer(w, 20, 10);
+      p.y = 10 * C; p.dashes = 1;
+      let dashes = 0, wasDash = false, got = false;
+      sim(w, p, 60, f => ({ right: true, dash: f === 0 || f === 6 }), (f, q) => {
+        if (q.state === 'dash' && !wasDash) dashes++;
+        wasDash = q.state === 'dash';
+        if (!w.room.objects[0].active) got = true;
+      });
+      return { pass: got && dashes === 2, info: (got ? 'crystal taken, ' : 'missed crystal, ') + dashes + ' dashes' };
+    });
+
+    const ledgeRoom = () => boxRoom(56, 22, 20, (x, y) => (y >= 20 && x > 20 ? ' ' : null));
+    const leaveFrame = () => {
+      const w = mkWorld(ledgeRoom()); const p = mkPlayer(w, 16, 19);
+      let lf = -1;
+      sim(w, p, 60, () => ({ right: true }), (f, q) => { if (lf < 0 && !q.groundAt(w.room, q.x, q.y)) { lf = f; return false; } });
+      return lf;
+    };
+    const jumpAfterLeaving = (late) => {
+      const lf = leaveFrame();
+      const w = mkWorld(ledgeRoom()); const p = mkPlayer(w, 16, 19);
+      let jumped = false;
+      sim(w, p, lf + late + 10, f => ({ right: true, jump: f >= lf + late }), (f, q) => { if (q.vy < -100) jumped = true; });
+      return jumped;
+    };
+    T('coyote time (3 frames)', () => {
+      const ok = jumpAfterLeaving(3);
+      return { pass: ok, info: ok ? 'jumped' : 'did not jump' };
+    });
+    T('no jump 10 frames late', () => {
+      const late = jumpAfterLeaving(10);
+      return { pass: !late, info: late ? 'jumped (coyote too long)' : 'fell, as expected' };
+    });
+
+    T('jump buffer', () => {
+      const w0 = mkWorld(boxRoom(56, 22, 20)); const p0 = mkPlayer(w0, 10, 15);
+      let land = -1;
+      sim(w0, p0, 60, () => ({}), (f, q) => { if (land < 0 && q.groundAt(w0.room, q.x, q.y)) { land = f; return false; } });
+      const w = mkWorld(boxRoom(56, 22, 20)); const p = mkPlayer(w, 10, 15);
+      let jumped = false;
+      sim(w, p, land + 12, f => ({ jump: f >= land - 3 }), (f, q) => { if (f > land && q.vy < -100) jumped = true; });
+      return { pass: land > 0 && jumped, info: jumped ? 'jumped on landing' : 'no jump' };
+    });
+
+    T('spike direction rule', () => {
+      const spikes = (x, y) => (y === 19 && x >= 10 && x <= 14 ? '^' : null);
+      const w1 = mkWorld(boxRoom(56, 22, 20, spikes)); const p1 = mkPlayer(w1, 12, 16);
+      sim(w1, p1, 40, () => ({}), () => !w1.dead);
+      const w2 = mkWorld(boxRoom(56, 22, 20, spikes)); const p2 = mkPlayer(w2, 12, 19);
+      p2.vy = -200; // standing inside the spike cell, but moving up and out
+      sim(w2, p2, 1, () => ({}));
+      return { pass: w1.dead && !w2.dead, info: 'in: ' + (w1.dead ? 'dead' : 'alive') + ', out: ' + (w2.dead ? 'dead' : 'alive') };
+    });
+
+    T('crystal refills dash', () => {
+      const w = mkWorld(boxRoom(56, 22, 20, (x, y) => (x === 20 && y === 10 ? '+' : null)));
+      const p = mkPlayer(w, 20, 10);
+      p.dashes = 0;
+      sim(w, p, 1, () => ({}));
+      return { pass: p.dashes === 1, info: 'dashes ' + p.dashes };
+    });
+
+    T('spring launch ~7 rows', () => {
+      const w = mkWorld(boxRoom(56, 22, 20, (x, y) => (x === 20 && y === 19 ? 'T' : null)));
+      const p = mkPlayer(w, 20, 17);
+      const floorY = 20 * C;
+      let minBottom = Infinity;
+      sim(w, p, 90, () => ({}), (f, q) => { minBottom = Math.min(minBottom, q.y + q.h); });
+      const rows = (floorY - minBottom) / C;
+      return { pass: rows >= 6 && rows <= 8.5, info: rows.toFixed(2) + ' rows' };
+    });
+
+    T('crumble block breaks', () => {
+      const w = mkWorld(boxRoom(56, 22, 20, (x, y) => (y === 12 && x >= 10 && x <= 12 ? '%' : null)));
+      const p = mkPlayer(w, 11, 11);
+      let broke = -1;
+      sim(w, p, 120, () => ({}), (f) => { if (broke < 0 && w.room.grid[12][11] === ' ') broke = f; });
+      return { pass: broke > 15 && broke < 60, info: broke > 0 ? 'after ' + broke + ' frames' : 'did not break' };
+    });
+
+    // the reform animation is look only: the block is empty for the whole CRUMBLE_GONE time, then solid
+    T('crumble block comes back', () => {
+      const w = mkWorld(boxRoom(56, 22, 20, (x, y) => (y === 12 && x >= 10 && x <= 12 ? '%' : null)));
+      const p = mkPlayer(w, 11, 11);
+      let broke = -1, back = -1;
+      sim(w, p, 260, () => ({}), (f) => {
+        const t = w.room.grid[12][11];
+        if (broke < 0 && t === ' ') broke = f;
+        if (broke >= 0 && back < 0 && t === '%') back = f;
+      });
+      const want = Math.round(CFG.OBJ.CRUMBLE_GONE / DT);
+      return { pass: broke > 0 && back > 0 && Math.abs(back - broke - want) <= 2, info: back > 0 ? 'gone for ' + (back - broke) + ' frames (want ' + want + ')' : 'did not come back' };
+    });
+
+    return results;
+  }
+
+  // ---------- scene ----------
+  const scene = {
+    enter(arg) {
+      this.back = arg.back || 'title';
+      this.results = run();
+      const pass = this.results.filter(r => r.pass).length;
+      const summary = 'SELFTEST ' + pass + '/' + this.results.length + (pass === this.results.length ? ' PASS' : ' FAIL');
+      document.title = summary;
+      const out = document.getElementById('selftest-out');
+      if (out) out.textContent = summary + '\n' + this.results.map(r => (r.pass ? 'PASS ' : 'FAIL ') + r.name + ' : ' + r.info).join('\n');
+      console.log(out ? out.textContent : summary);
+    },
+    update() {
+      const inp = G.Input.state;
+      if (inp.hit.back || inp.hit.confirm) G.Game.setScene(this.back === 'options' ? 'options' : 'title', { back: 'title' });
+    },
+    draw() {
+      const R = G.Render, K = CFG.COLORS;
+      const pass = this.results.filter(r => r.pass).length;
+      R.textCenter(1, 'SELF-TEST  ' + pass + '/' + this.results.length + ' passed', pass === this.results.length ? K.good : K.error);
+      this.results.forEach((r, i) => {
+        const row = 3 + i;
+        R.text(1, row, r.pass ? 'ok  ' : 'FAIL', r.pass ? K.good : K.error);
+        R.text(6, row, r.name.slice(0, 26), K.text);
+        R.text(33, row, r.info.slice(0, 23), K.textDim);
+      });
+      R.textCenter(CFG.SCREEN_ROWS - 2, 'Esc back', K.textDim);
+    },
+  };
+  G.Game.register('selftest', scene);
+
+  return { run };
+})();

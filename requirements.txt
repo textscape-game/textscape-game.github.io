@@ -1,0 +1,2 @@
+# Nothing to install: server.py uses only the Python standard library.
+# (Render's Python setup expects this file to exist.)

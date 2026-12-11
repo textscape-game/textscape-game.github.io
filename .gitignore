@@ -1,0 +1,9 @@
+# Notes kept on this computer only (the repository is public)
+handoff.md
+networking.md
+# Test tools, their browser profiles and screenshots (see networking.md section 9)
+local-tests/
+
+# Python cache
+__pycache__/
+*.pyc

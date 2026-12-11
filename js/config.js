@@ -1,0 +1,198 @@
+'use strict';
+// All tuning lives here. Units: one character cell = CELL x CELL physics units
+// (cells are square for physics, drawn ASPECT times taller than wide on screen).
+window.G = window.G || {};
+
+G.CFG = {
+  TITLE: 'TEXTSCAPE',
+  STORE_PREFIX: 'textscape.',
+  OLD_STORE_PREFIX: 'glyphdash.',   // the game's old name: saves under it are copied over once
+
+  // Online server for multiplayer (server.py on Render), e.g. 'https://textscape.onrender.com'.
+  // Empty: use the server the page itself came from (when opened over http/https).
+  // A ?server=... in the page address overrides this (handy for testing).
+  NET_SERVER: '',
+
+  // Peer-to-peer games (js/p2p.js), used when there is no online server or it can't be reached.
+  // A free public matchmaker (PeerJS's, no account) introduces the players; the game then goes
+  // straight between their browsers. The STUN servers help them find a way through home routers.
+  // There is no relay (TURN) server, so on very strict networks peer-to-peer may not connect.
+  // A ?signal=... in the page address overrides the matchmaker (testing).
+  P2P_SIGNAL: 'wss://0.peerjs.com/peerjs?key=peerjs',
+  P2P_ICE: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }],
+
+  CELL: 8,
+  ASPECT: 1.75,          // on-screen cell height / width (monospace character shape)
+  VIEW_COLS: 56,         // visible play area, in cells
+  VIEW_ROWS: 22,
+  SCREEN_ROWS: 24,       // row 0 = HUD, rows 1..22 = play area, row 23 = hints
+  VIEW_TOP: 1,
+
+  DT: 1 / 60,            // fixed simulation step
+  MAX_STEPS: 5,          // max catch-up steps per frame
+
+  FONT: 'Consolas, "Cascadia Mono", Menlo, "DejaVu Sans Mono", "Liberation Mono", "Courier New", monospace',
+
+  // Player physics (units per second, seconds)
+  P: {
+    W: 6, H: 7,                       // hitbox, a bit smaller than one cell
+    // Running is near-instant: full speed in 2 frames, turning around in 2 frames.
+    // Speed above MAX_RUN (from dashes, super jumps) still bleeds off slowly (RUN_REDUCE).
+    MAX_RUN: 90, RUN_ACCEL: 2700, TURN_MULT: 2, RUN_REDUCE: 400, AIR_MULT: 0.8,
+    GRAVITY: 900, HALF_GRAV_THRESHOLD: 40,
+    MAX_FALL: 160, FAST_MAX_FALL: 240, FAST_FALL_ACCEL: 300,
+    JUMP_SPEED: 125, JUMP_H_BOOST: 40, VAR_JUMP_TIME: 0.14,
+    COYOTE_TIME: 0.1, JUMP_BUFFER: 0.1, DASH_BUFFER: 0.08,
+    WALL_SLIDE_START: 20, WALL_SLIDE_TIME: 1.2,
+    WALL_JUMP_CHECK: 3, WALL_JUMP_H: 130, WALL_JUMP_FORCE_TIME: 0.16,
+    // for a moment after a wall jump, braking and steering back to that wall are slow
+    // (so holding toward one wall and mashing jump does not climb it)
+    WALL_TURN_TIME: 0.3, WALL_TURN_ACCEL: 650,
+    // Grabbing a wall holds you in place (no climbing up); down slides, jump hops up (costs stamina).
+    CLIMB_CHECK: 2, CLIMB_DOWN_SPEED: 80, CLIMB_ACCEL: 900, CLIMB_GRAB_Y_MULT: 0.2,
+    STAMINA_MAX: 110, CLIMB_STILL_COST: 10, CLIMB_JUMP_COST: 27.5, STAMINA_LOW: 20,
+    CLIMB_JUMP_BOOST_TIME: 0.2,
+    CLIMB_HOP_X: 100, CLIMB_HOP_Y: 120, CLIMB_HOP_FORCE_TIME: 0.2,
+    DASH_SPEED: 240, DASH_TIME: 0.15, END_DASH_SPEED: 160, END_DASH_UP_MULT: 0.75,
+    DASH_FREEZE: 0.05, DASH_COOLDOWN: 0.2, DASH_REFILL_COOLDOWN: 0.1,
+    SLIDE_MULT: 1.2,
+    SUPER_JUMP_H: 260, HYPER_X_MULT: 1.25, HYPER_Y_MULT: 0.5,
+    SUPER_WALL_JUMP_H: 170, SUPER_WALL_JUMP_SPEED: 160, SUPER_WALL_JUMP_VAR_TIME: 0.25,
+    CORNER_CORRECT: 4, DASH_CORNER_CORRECT: 4,
+    SPRING_SPEED: 185, SPRING_VAR_TIME: 0.2,
+    DEATH_TIME: 0.55,
+    // Look only, no effect on physics: the @ slants toward where it's moving, like italic text
+    // (the feet stay put, the top shifts). LEAN_MAX is the slant at full run speed (top moves
+    // 0.16 of the glyph's height); LEAN_RATE is how quickly it follows (higher = snappier).
+    LEAN_MAX: 0.16, LEAN_RATE: 22,
+  },
+
+  OBJ: {
+    CRYSTAL_RESPAWN: 2.5,
+    CRUMBLE_SHAKE: 0.45,
+    CRUMBLE_GONE: 2.0,     // seconds until a broken crumble block is solid again
+    CRUMBLE_REFORM: 0.7,   // the last part of that: its pieces fly back together (look only)
+    COLLECT_SECURE: 0.12,
+  },
+
+  COLORS: {
+    bg: '#0b0d12',
+    bgDot: '#3a4458',
+    wall: '#8d97ab',
+    wallInner: '#3a4252',
+    spike: '#ff4d5e',
+    platform: '#c48a52',
+    crumble: '#e8893a',
+    crumbleShake: '#ffc080',
+    crumbleGone: '#4a3524',
+    crystal: '#5cf08a',
+    crystalOff: '#2a5a40',
+    spring: '#ffd84d',
+    collectible: '#ffcc33',
+    collectibleGhost: '#7a6a35',
+    exit: '#63d3c8',
+    player: '#5ff1ff',
+    playerNoDash: '#8a6cc9',
+    playerTwoDash: '#ff7bd5',
+    playerTired: '#ff4d5e',
+    dust: '#7a8296',
+    text: '#d7dce6',
+    textDim: '#6b7385',
+    accent: '#5ff1ff',
+    warn: '#ffcc33',
+    error: '#ff4d5e',
+    good: '#5cf08a',
+    box: '#5a6478',
+    wipe: ['#1e2d4a', '#2a3a60', '#33295a', '#1d4040', '#2a2f45'],
+    editorDot: '#1c212c',
+    editorHover: 'rgba(255,255,255,0.08)',
+  },
+
+  // Default key bindings (KeyboardEvent.code values), changeable in Options > Controls.
+  // 'Shift', 'Ctrl' and 'Alt' match the key on either side of the keyboard.
+  DEFAULT_BINDS: {
+    left: ['ArrowLeft', 'KeyA'],
+    right: ['ArrowRight', 'KeyD'],
+    up: ['ArrowUp', 'KeyW'],
+    down: ['ArrowDown', 'KeyS'],
+    jump: ['KeyC', 'Space', 'KeyJ'],
+    dash: ['KeyX', 'KeyK'],
+    grab: ['KeyZ', 'KeyL', 'Shift'],
+    retry: ['KeyR'],
+  },
+  BIND_SLOTS: 3,
+  // Keys that cannot be rebound.
+  FIXED_KEYS: {
+    pause: ['Escape'],
+    debug: ['F1'],
+    prevRoom: ['BracketLeft'],
+    nextRoom: ['BracketRight'],
+    chat: ['Enter', 'NumpadEnter'],   // only does something while in an online game
+  },
+  // Menus always accept these, plus the matching bound keys (confirm also takes the jump keys).
+  MENU_KEYS: {
+    mUp: ['ArrowUp'], mDown: ['ArrowDown'], mLeft: ['ArrowLeft'], mRight: ['ArrowRight'],
+    confirm: ['Enter', 'NumpadEnter'],
+    back: ['Escape', 'Backspace'],
+  },
+};
+
+G.DEFAULT_SETTINGS = {
+  showTimer: true,
+  showHints: true,
+  showExits: true,    // faint arrows at the room's exits
+  speed: 1,           // game speed assist: 0.5 .. 1
+  infStamina: false,
+  airDashes: 1,       // 1, 2, or 0 = infinite
+  invincible: false,
+  color: '#5ff1ff',       // the @ (also how other players see you online)
+  dashColor: '#8a6cc9',   // the @ once its dash is used up
+};
+
+G.clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+G.approach = (v, t, d) => (v < t ? Math.min(v + d, t) : Math.max(v - d, t));
+G.lerp = (a, b, t) => a + (b - a) * t;
+G.hash2 = (x, y) => {
+  let h = (x * 374761393 + y * 668265263) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+};
+G.fmtTime = (s) => {
+  if (s == null || !isFinite(s)) return '--:--.--';
+  const m = Math.floor(s / 60), sec = Math.floor(s % 60), cs = Math.floor((s * 100) % 100);
+  return String(m).padStart(2, '0') + ':' + String(sec).padStart(2, '0') + '.' + String(cs).padStart(2, '0');
+};
+// Text typed by people (chat, names) is shown with the game's ASCII font: turn accented
+// letters into plain ones (c with caron -> c) and drop anything else outside ASCII.
+G.toAscii = (function () {
+  const MARKS = new RegExp('[' + String.fromCharCode(0x300) + '-' + String.fromCharCode(0x36f) + ']', 'g');
+  // letters that do not split into base letter + accent (by code point: d-stroke, sharp s, ae, o-slash, l-stroke)
+  const EXTRA = { 0x111: 'd', 0x110: 'D', 0xdf: 'ss', 0xe6: 'ae', 0xc6: 'AE', 0xf8: 'o', 0xd8: 'O', 0x142: 'l', 0x141: 'L' };
+  return (s) => String(s == null ? '' : s)
+    .replace(/\s/g, ' ')
+    .normalize('NFD').replace(MARKS, '')
+    .replace(/[^\x20-\x7e]/g, (c) => EXTRA[c.charCodeAt(0)] || '');
+})();
+// '#5FF', '5ff1ff', ' #5ff1ff ' -> '#5ff1ff'; anything else -> null
+G.hexColor = (s) => {
+  const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(String(s == null ? '' : s).trim());
+  if (!m) return null;
+  const h = m[1].toLowerCase();
+  return '#' + (h.length === 3 ? h.replace(/./g, '$&$&') : h);
+};
+G.assistActive = () => {
+  const s = G.Settings || G.DEFAULT_SETTINGS;
+  return s.speed < 1 || s.infStamina || s.airDashes !== 1 || s.invincible;
+};
+// A testing option from the page address (?server=, ?signal=), honored only on a page opened from
+// a file or from this computer. On the public site a crafted link can't point the game elsewhere.
+G.devLocal = (loc) => {
+  loc = loc || location;
+  return loc.protocol === 'file:' || /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(loc.hostname || '');
+};
+G.devParam = (name, loc) => {
+  loc = loc || location;
+  if (!G.devLocal(loc)) return '';
+  try { return new URLSearchParams(loc.search || '').get(name) || ''; } catch (e) { return ''; }
+};
