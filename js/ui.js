@@ -11,6 +11,7 @@
     showModal(message, textValue) {
       const m = document.getElementById('modal');
       document.getElementById('modalMsg').textContent = message;
+      document.getElementById('modalClose').style.color = K.accent;   // the primary color, like the menus
       const ta = document.getElementById('modalText');
       ta.value = textValue;
       m.hidden = false;
@@ -158,17 +159,18 @@
     return rows.map(r => r.replace(/\s+$/, ''));
   }
   const LOGO = bigText(CFG.TITLE);
-  const LOGO_COLORS = ['#5ff1ff', '#62d6ff', '#7ab8ff', '#8f9bff', '#a682ff'];
 
   function drawLogo(row, t) {
     const w = Math.max(...LOGO.map(r => r.length));
     const col = Math.floor((COLS - w) / 2);
     const band = (t * 22) % (w + 40) - 10; // a shine that sweeps across now and then
+    // top to bottom: the primary color blending into the secondary one
+    const colors = LOGO.map((_, y) => G.mixColor(K.accent, K.accent2, y / (LOGO.length - 1)));
     LOGO.forEach((line, y) => {
       for (let x = 0; x < line.length; x++) {
         if (line[x] === ' ') continue;
         const shine = Math.abs(x + y * 0.6 - band) < 1;
-        R().glyphPx(shine ? '@' : '#', shine ? '#ffffff' : LOGO_COLORS[y], (col + x) * R().cw, (row + y) * R().ch);
+        R().glyphPx(shine ? '@' : '#', shine ? '#ffffff' : colors[y], (col + x) * R().cw, (row + y) * R().ch);
       }
     });
   }
@@ -304,7 +306,7 @@
       this.menu.update();
     },
     draw() {
-      R().textCenter(1, this.mode === 'play' ? 'CHOOSE A LEVEL' : 'LEVEL EDITOR', K.accent);
+      R().titleCenter(1, this.mode === 'play' ? 'CHOOSE A LEVEL' : 'LEVEL EDITOR');
       const top = 3, visible = 18, items = this.menu.items;
       if (this.menu.sel < this.scroll) this.scroll = this.menu.sel;
       if (this.menu.sel >= this.scroll + visible) this.scroll = this.menu.sel - visible + 1;
@@ -335,8 +337,8 @@
       const save = () => G.saveSettings();
       const toggle = (label, key) => ({ label, value: () => onOff(S()[key]), change: () => { S()[key] = !S()[key]; save(); } });
       // a hex color typed into the text box; empty puts the default back
-      const colorItem = (label, key) => ({
-        label, plain: true, value: () => S()[key], swatch: () => S()[key],
+      const colorItem = (label, key, note) => ({
+        label, note, plain: true, value: () => S()[key], swatch: () => S()[key],
         action: () => G.UI.ask('Hex color (empty = default):', S()[key], 7, (v) => {
           if (v == null) return;
           const c = v === '' ? G.DEFAULT_SETTINGS[key] : G.hexColor(v);
@@ -348,8 +350,9 @@
       this.menu = new Menu([
         { label: 'Controls (change keys)', action: () => G.Game.setScene('controls', { back: this.back }) },
         { header: true, label: 'display' },
-        colorItem('Color', 'color'),
-        colorItem('Color after a dash', 'dashColor'),
+        // (the whole theme follows them at once: K.accent and K.accent2 read the settings)
+        colorItem('Primary color', 'color', 'Your @ (others see it online), menus and titles.'),
+        colorItem('Secondary color', 'dashColor', "Your @ after a dash, and the titles' second color."),
         // (the whole screen redraws in the new font at once: G.Render notices the change)
         { label: 'Font', note: "The block font isn't hitbox-accurate.", value: () => S().font, change: (d) => { const f = G.FONTS; S().font = f[(f.indexOf(S().font) + d + f.length) % f.length]; save(); } },
         toggle('Show timer', 'showTimer'),
@@ -403,7 +406,7 @@
       // so the 20 rows fit between it and the message line
       const title = ' OPTIONS & ASSIST ';
       R().fillCells(Math.floor((COLS - title.length) / 2), 0, title.length, 1, K.bg);
-      R().textCenter(0, title, K.accent);
+      R().titleCenter(0, title);
       this.menu.draw(2, 34);
       const cf = G.Binds.conflicts(), row = ROWS - 2, it = this.menu.items[this.menu.sel];
       if (this.msg) R().textCenter(row, this.msg.slice(0, COLS - 2), K.warn);
@@ -441,7 +444,7 @@
     draw() {
       G.Play.draw();
       R().box(15, 6, 26, 11);
-      R().textCenter(7, 'PAUSED', K.accent);
+      R().titleCenter(7, 'PAUSED');
       this.menu.draw(9, 20);
     },
   };
@@ -591,7 +594,7 @@
       R().box(NB.col, NB.row, NB.w, NB.h, K.accent);
       const cap = " WHAT'S NEW ";
       R().fillCells(Math.floor((COLS - cap.length) / 2), NB.row, cap.length, 1, K.bg);
-      R().textCenter(NB.row, cap, K.accent);
+      R().titleCenter(NB.row, cap);
       for (let i = 0; i < NT.rows; i++) {
         const line = this.lines[this.scroll + i];
         if (line) for (const [dx, t, c] of line) R().text(NT.col + dx, NT.row + i, t, c);

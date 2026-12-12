@@ -246,7 +246,7 @@ G.SelfTest = (function () {
       return { pass: w1.dead && !w2.dead, info: 'in: ' + (w1.dead ? 'dead' : 'alive') + ', out: ' + (w2.dead ? 'dead' : 'alive') };
     });
 
-    T('death square kills from every side', () => {
+    T('death square kills from every side, forgives its edge', () => {
       const deathAt = (cx, cy) => (x, y) => (x === cx && y === cy ? 'X' : null);
       const w1 = mkWorld(boxRoom(56, 22, 20, deathAt(20, 19))); const p1 = mkPlayer(w1, 16, 19);
       sim(w1, p1, 60, () => ({ right: true }), () => !w1.dead);            // walking into its side
@@ -256,8 +256,13 @@ G.SelfTest = (function () {
       sim(w3, p3, 60, f => ({ jump: f < 20 }), () => !w3.dead);            // jumping up into it
       const w4 = mkWorld(boxRoom(56, 22, 20, deathAt(21, 19))); const p4 = mkPlayer(w4, 20, 19);
       sim(w4, p4, 30, () => ({}));                                         // standing right next to it
-      const st = [w1, w2, w3, w4].map(w => (w.dead ? 'dead' : 'alive'));
-      return { pass: w1.dead && w2.dead && w3.dead && !w4.dead, info: 'side, above, below, next to: ' + st.join(', ') };
+      // DEATH_SQUARE_INSET into its cell is forgiven, one unit more is not
+      const w5 = mkWorld(boxRoom(56, 22, 20, deathAt(21, 19))); const p5 = mkPlayer(w5, 20, 19);
+      p5.x = 21 * C + P.DEATH_SQUARE_INSET - p5.w; sim(w5, p5, 30, () => ({}));
+      const w6 = mkWorld(boxRoom(56, 22, 20, deathAt(21, 19))); const p6 = mkPlayer(w6, 20, 19);
+      p6.x = 21 * C + P.DEATH_SQUARE_INSET - p6.w + 1; sim(w6, p6, 30, () => ({}));
+      const st = [w1, w2, w3, w4, w5, w6].map(w => (w.dead ? 'dead' : 'alive'));
+      return { pass: w1.dead && w2.dead && w3.dead && !w4.dead && !w5.dead && w6.dead, info: 'side, above, below, next to, grazing, 1 deeper: ' + st.join(', ') };
     });
 
     T('crystal refills dash', () => {

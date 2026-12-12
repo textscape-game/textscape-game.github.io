@@ -8,8 +8,9 @@ G.Play = (function () {
   function makeWorld() {
     const w = {
       room: null, player: null, fx: null, settings: G.Settings,
-      // Options > Screen shake also covers the freeze frames (dash start, crystal). With it off the
-      // game doesn't stop, but the run timer still counts that moment, so times stay comparable.
+      // Options > Screen shake also covers the freeze frames (only the crystal pickup has them now; a
+      // dash doesn't). With it off the game doesn't stop, but the run timer still counts that moment,
+      // so times stay comparable.
       freeze(t) {
         if (!G.Settings.screenShake) { if (!S.done) S.run.time += t; return; }
         S.freezeT = Math.max(S.freezeT, t);
@@ -134,7 +135,7 @@ G.Play = (function () {
       S.fx.update(dt);
       return;
     }
-    // freeze frames (dash start, crystal): nothing moves, but button presses still count
+    // freeze frames (crystal pickup): nothing moves, but button presses still count
     if (S.freezeT > 0) {
       S.freezeT -= dt;
       if (S.player.state !== 'dead') S.player.bufferInput(inp);

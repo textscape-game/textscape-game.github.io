@@ -312,8 +312,7 @@
       if (Math.abs(this.dashDirX) > 0.9) { this.sx = 1.45; this.sy = 0.7; }
       else if (Math.abs(this.dashDirY) > 0.9) { this.sx = 0.7; this.sy = 1.45; }
       else { this.sx = 1.2; this.sy = 1.2; }
-      world.freeze(P.DASH_FREEZE);
-      world.shake(1.2, 0.1);
+      world.shake(1.2, 0.1);   // (no freeze frames: the game never pauses for a dash)
       world.fx.dashBurst(this.cx, this.cy, this.dashDirX, this.dashDirY, this.color(world));
       return 'dash';
     }
@@ -463,8 +462,9 @@
         for (let cx = x0; cx <= x1; cx++) {
           const t = G.Level.tile(room, cx, cy);
           let hx = cx * C, hy = cy * C, hw = C, hh = C, kill;
-          // spikes only hurt when you move into their points; a death square (X) from any side
-          if (t === 'X') kill = true;
+          // spikes only hurt when you move into their points; a death square (X) from any side,
+          // once you're DEATH_SQUARE_INSET into its cell
+          if (t === 'X') { const k = P.DEATH_SQUARE_INSET; hx += k; hy += k; hw -= 2 * k; hh -= 2 * k; kill = true; }
           else if (t === '^') { hy += half; hh = half; kill = this.vy >= 0; }
           else if (t === 'v') { hh = half; kill = this.vy <= 0; }
           else if (t === '<') { hx += half; hw = half; kill = this.vx >= 0; }

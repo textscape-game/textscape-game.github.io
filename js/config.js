@@ -56,13 +56,17 @@ G.CFG = {
     CLIMB_JUMP_BOOST_TIME: 0.2,
     CLIMB_HOP_X: 100, CLIMB_HOP_Y: 120, CLIMB_HOP_FORCE_TIME: 0.2,
     DASH_SPEED: 240, DASH_TIME: 0.15, END_DASH_SPEED: 160, END_DASH_UP_MULT: 0.75,
-    DASH_FREEZE: 0.05, DASH_COOLDOWN: 0.2, DASH_REFILL_COOLDOWN: 0.1,
+    // (no freeze at the start of a dash since 2026-12-12: just the shake, so the timer is the same with shake on or off)
+    DASH_COOLDOWN: 0.2, DASH_REFILL_COOLDOWN: 0.1,
     SLIDE_MULT: 1.2,
     SUPER_JUMP_H: 260, HYPER_X_MULT: 1.25, HYPER_Y_MULT: 0.5,
     SUPER_WALL_JUMP_H: 170, SUPER_WALL_JUMP_SPEED: 160, SUPER_WALL_JUMP_VAR_TIME: 0.25,
     CORNER_CORRECT: 4, DASH_CORNER_CORRECT: 4,
     SPRING_SPEED: 185, SPRING_VAR_TIME: 0.2,
     DEATH_TIME: 0.55,
+    // A death square's (X) hitbox is this much smaller than its cell on every side, so grazing its
+    // edge is forgiven (spikes likewise only hurt in their half of the cell).
+    DEATH_SQUARE_INSET: 2,
     // Look only, no effect on physics: the @ slants toward where it's moving, like italic text
     // (the feet stay put, the top shifts). LEAN_MAX is the slant at full run speed (top moves
     // 0.16 of the glyph's height); LEAN_RATE is how quickly it follows (higher = snappier).
@@ -102,17 +106,20 @@ G.CFG = {
     dust: '#7a8296',
     text: '#d7dce6',
     textDim: '#6b7385',
-    accent: '#5ff1ff',
     warn: '#ffcc33',
     error: '#ff4d5e',
     good: '#5cf08a',
     box: '#5a6478',
-    wipe: ['#1e2d4a', '#2a3a60', '#33295a', '#1d4040', '#2a2f45'],
     editorDot: '#1c212c',
     editorHover: 'rgba(255,255,255,0.08)',
     editorOutside: '#06070a',   // around the room when the editor is zoomed out
     editorEdge: '#2c3342',      // the room's outline in the editor
-    paletteSel: '#24404a',      // behind the editor's chosen brush
+    // The theme follows the character's two colors (Options: Primary / Secondary color), so these
+    // are worked out from the settings each time they're read (G.theme, below).
+    get accent() { return G.theme().accent; },          // the primary color: menus, boxes, titles
+    get accent2() { return G.theme().accent2; },        // the secondary color: titles blend into it
+    get wipe() { return G.theme().wipe; },              // the death wipe's characters
+    get paletteSel() { return G.theme().paletteSel; },  // behind the editor's chosen brush
   },
 
   // Default key bindings (KeyboardEvent.code values), changeable in Options > Controls.
@@ -154,8 +161,10 @@ G.DEFAULT_SETTINGS = {
   infStamina: false,
   airDashes: 1,       // 1, 2, or 0 = infinite
   invincible: false,
-  color: G.CFG.COLORS.player,           // the @ (also how other players see you online)
-  dashColor: G.CFG.COLORS.playerNoDash, // the @ once its dash is used up
+  // Options > Primary color / Secondary color (the keys keep their old names: saves, the saves
+  // file and the multiplayer messages use them). Both also color the menus (G.theme).
+  color: G.CFG.COLORS.player,           // primary: the @ (also how other players see you online)
+  dashColor: G.CFG.COLORS.playerNoDash, // secondary: the @ once its dash is used up
 };
 G.FONTS = ['plain', 'block'];   // Options > Font
 
@@ -191,6 +200,53 @@ G.hexColor = (s) => {
   const h = m[1].toLowerCase();
   return '#' + (h.length === 3 ? h.replace(/./g, '$&$&') : h);
 };
+
+// ---------- the theme: the menus' colors, from the character's two colors ----------
+(function () {
+  // colors here are '#rrggbb'
+  const rgb = (c) => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16));
+  // a to b: t = 0 is a, 1 is b
+  G.mixColor = (a, b, t) => {
+    const x = rgb(a), y = rgb(b);
+    return '#' + x.map((v, i) => Math.round(v + (y[i] - v) * t).toString(16).padStart(2, '0')).join('');
+  };
+  // how bright a color looks, 0..1 (relative luminance, as in the WCAG contrast rules)
+  G.luminance = (c) => {
+    const [r, g, b] = rgb(c).map(v => { v /= 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  // The color with just enough white mixed in to be readable as text on the background (contrast
+  // 4.5 : 1, the usual rule for text). Most colors come back unchanged; very dark ones (navy,
+  // black) get lighter, so a dark character color can't make the menus unreadable.
+  G.readableColor = (c) => {
+    const need = 4.5 * (G.luminance(G.CFG.COLORS.bg) + 0.05) - 0.05;
+    if (G.luminance(c) >= need) return c;
+    let lo = 0, hi = 1;
+    for (let i = 0; i < 12; i++) {
+      const mid = (lo + hi) / 2;
+      if (G.luminance(G.mixColor(c, '#ffffff', mid)) >= need) hi = mid; else lo = mid;
+    }
+    return G.mixColor(c, '#ffffff', hi);
+  };
+  // G.theme(): {accent, accent2, wipe, paletteSel}, worked out again only when the colors change
+  let key = null, out = null;
+  G.theme = function () {
+    const S = G.Settings || G.DEFAULT_SETTINGS;
+    if (S.color + ' ' + S.dashColor === key) return out;
+    key = S.color + ' ' + S.dashColor;
+    const K = G.CFG.COLORS;
+    const a = G.readableColor(G.hexColor(S.color) || K.player);
+    const b = G.readableColor(G.hexColor(S.dashColor) || K.playerNoDash);
+    out = {
+      accent: a,
+      accent2: b,
+      // five steps from the primary to the secondary color, each one dark (mostly background)
+      wipe: [0.22, 0.3, 0.26, 0.32, 0.22].map((k, i) => G.mixColor(K.bg, G.mixColor(a, b, i / 4), k)),
+      paletteSel: G.mixColor(K.bg, a, 0.23),
+    };
+    return out;
+  };
+})();
 G.assistActive = () => {
   const s = G.Settings || G.DEFAULT_SETTINGS;
   return s.speed < 1 || s.infStamina || s.airDashes !== 1 || s.invincible;

@@ -102,6 +102,16 @@ G.Render = (function () {
   }
   function textCenter(row, str, color, alpha) { text(Math.floor((COLS - String(str).length) / 2), row, str, color, alpha); }
   function textRight(endCol, row, str, color, alpha) { text(endCol - String(str).length, row, str, color, alpha); }
+  // A screen's title, centered: its letters blend from the primary to the secondary color, like the logo.
+  function titleCenter(row, str) {
+    str = String(str);
+    const col = Math.floor((COLS - str.length) / 2), a = K.accent, b = K.accent2;
+    const lo = str.search(/\S/), hi = str.replace(/\s+$/, '').length - 1;   // the first and last letter
+    for (let i = 0; i < str.length; i++) {
+      if (str[i] === ' ') continue;
+      glyphPx(str[i], G.mixColor(a, b, hi > lo ? (i - lo) / (hi - lo) : 0), (col + i) * cw, row * ch);
+    }
+  }
   function fillCells(col, row, w, h, color) {
     ctx.fillStyle = color || K.bg;
     ctx.fillRect(col * cw, row * ch, w * cw, h * ch);
@@ -264,10 +274,12 @@ G.Render = (function () {
   }
   // Below this zoom letters can't be read: the map is drawn as colored blocks instead.
   const BLOCK_MAP_BELOW = 0.5;
-  let mapCache = { grid: null, ver: -1, canvas: null };
-  // the whole room at one pixel per cell, in its tiles' colors (redrawn only when ver changes)
+  let mapCache = { grid: null, ver: -1, canvas: null, spawn: null };
+  // the whole room at one pixel per cell, in its tiles' colors (redrawn only when ver changes, or
+  // the spawn's color: it is the player's primary color)
   function blockMap(grid, ver) {
-    if (mapCache.grid === grid && mapCache.ver === ver) return mapCache.canvas;
+    const spawn = G.TILES['@'].color;
+    if (mapCache.grid === grid && mapCache.ver === ver && mapCache.spawn === spawn) return mapCache.canvas;
     const h = grid.length, w = h ? grid[0].length : 0;
     const c = mapCache.canvas || document.createElement('canvas');
     c.width = Math.max(1, w); c.height = Math.max(1, h);
@@ -286,7 +298,7 @@ G.Render = (function () {
       }
     }
     g.putImageData(img, 0, 0);
-    mapCache = { grid, ver, canvas: c };
+    mapCache = { grid, ver, canvas: c, spawn };
     return c;
   }
   function drawEditorGrid(grid, camX, camY, zoom, ver) {
@@ -323,9 +335,10 @@ G.Render = (function () {
     ctx.restore();
   }
 
-  // Death/respawn wipe: columns of characters sweep across the play area.
+  // Death/respawn wipe: columns of characters sweep across the play area, in dark shades of the
+  // primary and secondary colors.
   function drawWipe(t, time) {
-    const cols = COLS, rows = CFG.VIEW_ROWS;
+    const cols = COLS, rows = CFG.VIEW_ROWS, wipe = K.wipe;
     const chars = '#%@*+=:';
     const frame = Math.floor(time * 20);
     for (let c = 0; c < cols; c++) {
@@ -336,7 +349,7 @@ G.Render = (function () {
       fillCells(c, VTOP, 1, rows, K.bg);
       for (let r = 0; r < rows; r++) {
         const hv = G.hash2(c * 31 + r, frame + r);
-        glyphPx(chars[Math.floor(hv * chars.length)], K.wipe[(c + r) % K.wipe.length], c * cw, (VTOP + r) * ch);
+        glyphPx(chars[Math.floor(hv * chars.length)], wipe[(c + r) % wipe.length], c * cw, (VTOP + r) * ch);
       }
     }
   }
@@ -361,7 +374,7 @@ G.Render = (function () {
   }
 
   return {
-    init, resize, clear, glyphPx, glyphAt, text, textCenter, textRight, fillCells, box,
+    init, resize, clear, glyphPx, glyphAt, text, textCenter, textRight, titleCenter, fillCells, box,
     setView, cell, drawWorld, drawEditorGrid, editorCellPx, BLOCK_MAP_BELOW, clipView, drawWipe, debugRect,
     eventCell, eventPos, tileLook,
     get canvas() { return canvas; }, get ctx() { return ctx; },

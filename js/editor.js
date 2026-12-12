@@ -594,7 +594,7 @@ G.Editor = (function () {
     r.box(0, 0, COLS, CFG.SCREEN_ROWS);
     const title = ' LEVEL EDITOR HELP ';
     r.fillCells(Math.floor((COLS - title.length) / 2), 0, title.length, 1, K.bg);
-    r.textCenter(0, title, K.accent);
+    r.titleCenter(0, title);
     const COL = [[2, 11], [28, 12]];   // each column: where it starts, how wide its keys are
     let row = 2;
     for (const band of HELP) {

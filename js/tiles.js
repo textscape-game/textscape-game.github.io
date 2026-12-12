@@ -17,7 +17,7 @@
     '+': { name: 'crystal', color: K.crystal },
     'T': { name: 'spring', color: K.spring },
     '*': { name: 'collect', color: K.collectible },
-    '@': { name: 'spawn', color: K.player },
+    '@': { name: 'spawn', get color() { return K.accent; } },     // the player's primary color
     'F': { name: 'checkpoint', color: K.checkpoint },               // a flag: respawn here (this room)
     'X': { name: 'death square', color: K.spike, glyph: '#' },      // kills from every side
   };

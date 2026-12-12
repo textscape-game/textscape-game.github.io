@@ -90,7 +90,7 @@
 
     draw() {
       const r = R();
-      r.textCenter(1, 'CONTROLS', K.accent);
+      r.titleCenter(1, 'CONTROLS');
       r.text(COL_NAME, 3, 'action', K.textDim);
       for (let s = 0; s < SLOTS; s++) r.text(COL_KEY + s * KEY_W, 3, 'key ' + (s + 1), K.textDim);
       const binds = G.Binds.get();

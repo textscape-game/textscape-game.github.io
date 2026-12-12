@@ -765,7 +765,7 @@ G.Net = (function () {
     draw() {
       const r = R(), c = N.conf(), st = N.status;
       if (this.back === 'pause') r.box(0, 0, COLS, ROWS);
-      r.textCenter(1, 'MULTIPLAYER', K.accent);
+      r.titleCenter(1, 'MULTIPLAYER');
       const items = this.items();
       let row = TOP;
       for (const it of items) {

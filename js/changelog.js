@@ -12,6 +12,17 @@
 // Letters like c with a caron show as plain c (the game draws ASCII only).
 G.CHANGELOG = [
   {
+    version: '1.6',
+    date: '2026-12-12',
+    title: '',
+    changes: [
+      'reworked color and color after a dash into primary and secondary color',
+      'primary and secondary color now apply across the ui',
+      'made the death block hitbox more forgiving',
+      'removed the pause when dashing with shake on for more consistent gameplay',
+    ],
+  },
+  {
     version: '1.5',
     date: '2026-12-12',
     title: '',
