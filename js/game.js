@@ -418,7 +418,7 @@ G.Game = (function () {
     if (q.has('selftest')) {
       setScene('selftest');
     } else if (q.has('room') && !q.has('level') && scenes.multi) {
-      setScene('multi', { back: 'title', join: q.get('room') });   // an invite link: join that game
+      setScene('multi', { back: 'title', join: q.get('room'), on: q.get('on') || '' });   // an invite link: join that game (on: which server)
     } else if (q.has('level')) {
       const li = G.clamp(parseInt(q.get('level'), 10) || 0, 0, G.TEST_LEVELS.length - 1);
       const lv = G.TEST_LEVELS[li];

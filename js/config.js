@@ -8,12 +8,20 @@ G.CFG = {
   STORE_PREFIX: 'textscape.',
   OLD_STORE_PREFIX: 'glyphdash.',   // the game's old name: saves under it are copied over once
 
-  // Online server for multiplayer (server.py on Render), used only by the game on its website
-  // (OFFICIAL_SITES). A page served by server.py itself (e.g. http://localhost:7878) uses that server.
-  // Empty: no online server, games go peer-to-peer.
+  // Online servers for multiplayer (server.py), used only by the game on its website (OFFICIAL_SITES).
+  // With more than one, players pick one on the Multiplayer screen (the Server row); the first is the
+  // default. A game is on one server: players meet only there (Join with a code looks on all of them,
+  // and invite links say which). id: short and fixed (saved choices and invite links use it);
+  // name: what the Server row shows (20 characters at most).
+  // Every server here must run server.py with the same ORIGINS as render.yaml (server-setup.md).
+  // A page served by server.py itself (e.g. http://localhost:7878) uses that server instead.
+  // Empty list: no online server, games go peer-to-peer.
   // A ?server=... in the address of a local page overrides this (handy for testing).
-  NET_SERVER: 'https://textscape.onrender.com',
-  // The game's website. Only pages from it play with everyone: they use NET_SERVER and the public
+  NET_SERVERS: [
+    // { id: 'eu', name: 'Europe', url: 'https://textscape.example.com' },   // a friend's server: address to come
+    { id: 'render', name: 'Render (US)', url: 'https://textscape.onrender.com' },
+  ],
+  // The game's website. Only pages from it play with everyone: they use NET_SERVERS and the public
   // peer-to-peer games. Any other copy (opened from a file, from localhost, or a fork put online
   // somewhere else) plays only with other such copies, so an edited copy can't join the real games.
   // The online server checks it too: ORIGINS in render.yaml must name the same sites.

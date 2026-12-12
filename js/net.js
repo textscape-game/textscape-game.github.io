@@ -31,9 +31,11 @@ G.Net = (function () {
       : 'No local copy hosts ' + code + ". Games on the website can't be joined from here."),
     full: () => 'That game is full.',
     busy: () => (mode === 'p2p' ? 'Could not start a game right now. Try again.'
-      : 'The server is full right now. Try again in a bit' + (offerP2P() ? ', or host peer-to-peer.' : '.')),
+      : many() ? capital(serverName()) + ' is full right now. Try again in a bit' + (want && want.host ? ', or pick another server.' : '.')
+        : 'The server is full right now. Try again in a bit' + (offerP2P() ? ', or host peer-to-peer.' : '.')),
     old: () => (mode === 'p2p' ? 'The host has a different version of the game. Reload the page, both of you.'
-      : 'The server runs a newer version of the game. Reload the page.'),
+      : many() ? capital(serverName()) + ' runs another version of the game. Reload the page, or pick another server.'
+        : 'The server runs a newer version of the game. Reload the page.'),
     blocked: () => 'Found the game, but could not connect to its host. This network may block peer-to-peer games.',
     slow: () => 'Too many wrong codes from here. Wait a minute and try again.',
   };
@@ -53,7 +55,7 @@ G.Net = (function () {
   function forgetPlayers() { players.clear(); muted.clear(); }
   const feed = [];                  // recent messages: { text, color, t }
   const received = new Map();       // levels other players sent us: netKey -> level
-  const games = { list: [], max: 16, state: 'idle', busy: false, at: -1e9, started: 0 };   // public games
+  const games = { list: [], max: 16, state: 'idle', busy: false, at: -1e9, started: 0, gen: 0 };   // public games
   let sendT = 0, lastSent = '', lastSentT = 0, pendingGo = null, cfg = null;
   let fxOut = [], replaying = false;  // your effects waiting to go out; true while drawing someone else's
   let hostName = null;              // peer-to-peer: who hosts the game (to notice when that changes)
@@ -69,10 +71,10 @@ G.Net = (function () {
 
   // ---------- where the server is ----------
   // ?server=... in the page address, else the site the page came from if that site is a Textscape
-  // server (server.py on this computer or at school), else CFG.NET_SERVER (the game on GitHub Pages
-  // uses the one on Render). With none of them, games go peer-to-peer.
-  // Only the website (G.officialSite) uses CFG.NET_SERVER: a local copy, which may have been edited,
-  // plays only with other local copies (and Render refuses other pages anyway: ORIGINS).
+  // server (server.py on this computer or at school), else one of CFG.NET_SERVERS (the game on GitHub
+  // Pages: the one the player picked on the Server row). With none of them, games go peer-to-peer.
+  // Only the website (G.officialSite) uses CFG.NET_SERVERS: a local copy, which may have been edited,
+  // plays only with other local copies (and those servers refuse other pages anyway: ORIGINS).
   const official = () => G.officialSite();
   // Peer-to-peer games are found by name on the public matchmaker: local copies use their own names,
   // so they never find the website's games, and the website's never find theirs.
@@ -81,41 +83,82 @@ G.Net = (function () {
   let siteServer = null;            // does the page's own site run server.py? null: not known yet
   const siteAsked = performance.now();
   // Connect only once that's known (it takes milliseconds; give up waiting after 3 s), so an
-  // invite link opened from server.py's own page joins that server, not CFG.NET_SERVER.
+  // invite link opened from server.py's own page joins that server, not one of CFG.NET_SERVERS.
   const siteKnown = () => !fromSite || siteServer !== null || !!G.devParam('server') || performance.now() - siteAsked > 3000;
-  const isServer = (r) => (r.ok ? r.text() : Promise.resolve('')).then((t) => /^ok/.test(t));   // /health says "ok"
+  // Is it a Textscape server? Asked through /rooms (the public games list, JSON), never /health:
+  // the EasyPrivacy list (on by default in uBlock Origin) blocks ||onrender.com/health, so for its
+  // users /health always fails, and a sleeping Render looked "blocked or down" to them.
+  const ALIVE = '/rooms';
+  const isServer = (r) => (r.ok ? r.text() : Promise.resolve('')).then((t) => {
+    try { const j = JSON.parse(t); return !!j && Array.isArray(j.rooms); } catch (e) { return false; }
+  });
   if (fromSite) {
     try {
-      fetch(location.origin + '/health', { cache: 'no-store' }).then(isServer)
+      fetch(location.origin + ALIVE, { cache: 'no-store' }).then(isServer)
         .then((yes) => { siteServer = yes; }, () => { siteServer = false; });
     } catch (e) { siteServer = false; }
   }
+  // The website's online servers: [{ id, name, url }] (none on a local copy).
+  function servers() {
+    if (!official()) return [];
+    return (Array.isArray(CFG.NET_SERVERS) ? CFG.NET_SERVERS : [])
+      .filter((s) => s && typeof s.id === 'string' && typeof s.url === 'string' && s.url.trim());
+  }
+  // The ones the Server row picks from: none when ?server= or the page's own server.py decides.
+  const choices = () => (G.devParam('server') || (fromSite && siteServer === true) ? [] : servers());
+  const many = () => choices().length > 1;
+  function picked() {
+    const l = servers();
+    return l.find((s) => s.id === conf().srv) || l[0] || null;
+  }
+  let cur = null;                   // the website's server this game (or this try) is on; null when off
+  // where to connect: an http(s) address, or '' for none
   function server() {
     let s = G.devParam('server');   // (testing only: see G.devParam)
-    // (until the site's own /health has answered, siteServer is null: then NET_SERVER goes first)
-    s = String(s || (fromSite && siteServer === true ? location.origin : '') || (official() ? CFG.NET_SERVER : '') ||
+    const net = status !== 'off' && cur ? cur : picked();
+    // (until the site's own check has answered, siteServer is null: then CFG.NET_SERVERS go first)
+    s = String(s || (fromSite && siteServer === true ? location.origin : '') || (net ? net.url : '') ||
       (fromSite && siteServer === null ? location.origin : '')).trim().replace(/\/+$/, '');
     if (!s) return '';
     if (!/^[a-z]+:\/\//i.test(s)) s = (/^(localhost|127\.|10\.|192\.168\.)/.test(s) ? 'http://' : 'https://') + s;
     return s.replace(/^ws(s?):/i, 'http$1:');
   }
+  // the server's name for messages: its own name when there is a choice
+  function serverName() {
+    const s = status !== 'off' && cur ? cur : picked();
+    return many() && s ? s.name : 'the online server';
+  }
+  const capital = (s) => s.charAt(0).toUpperCase() + s.slice(1);
   const wsUrl = (base) => base.replace(/^http/i, 'ws') + '/ws';
   function poke() {                 // any request wakes a sleeping server and keeps it up
     const base = server();
     if (!base) return;
-    try { fetch(base + '/health', { mode: 'no-cors', cache: 'no-store' }).catch(() => {}); } catch (e) { /* ignore */ }
+    try { fetch(base + ALIVE, { mode: 'no-cors', cache: 'no-store' }).catch(() => {}); } catch (e) { /* ignore */ }
   }
 
   // ---------- settings: name, what kind of game Host makes (your color is in Options) ----------
   function conf() {
     if (!cfg) {
       const s = G.Store.get('net', {}) || {};
-      cfg = { name: cleanName(s.name) || 'player' + Math.floor(10 + Math.random() * 90), public: s.public === true, p2p: s.p2p === true };
+      cfg = {
+        name: cleanName(s.name) || 'player' + Math.floor(10 + Math.random() * 90), public: s.public === true, p2p: s.p2p === true,
+        srv: typeof s.srv === 'string' ? s.srv.slice(0, 20) : '',   // the picked server's id ('': the first)
+      };
       saveConf();             // keep the random name from now on
     }
     return cfg;
   }
-  function saveConf() { G.Store.set('net', { name: cfg.name, public: cfg.public, p2p: cfg.p2p }); }
+  function saveConf() { G.Store.set('net', { name: cfg.name, public: cfg.public, p2p: cfg.p2p, srv: cfg.srv }); }
+  // The Server row: pick another of the website's servers (by id, or d = +1 / -1 to step).
+  function pickServer(to) {
+    const l = choices();
+    if (!l.length) return;
+    const i = Math.max(0, l.indexOf(picked()));
+    const s = typeof to === 'number' ? l[(i + to + l.length) % l.length] : l.find((x) => x.id === to);
+    if (!s || s.id === conf().srv) return;
+    conf().srv = s.id; saveConf();
+    resetGames();             // the public games list is that server's
+  }
   // Host makes a 'private' or 'public' game on the online server, or a 'p2p' one (peer-to-peer).
   // With no online server, every game is peer-to-peer whatever this says.
   const HOST_KINDS = ['private', 'public', 'p2p'];
@@ -141,11 +184,12 @@ G.Net = (function () {
   // ---------- connection ----------
   const p2pOk = () => !!(G.P2P && G.P2P.supported);
   function host(pub, p2p) { begin({ host: true, public: !!pub, p2p: !!p2p }); }
-  function join(code) {
+  // on: the id of the website's server the game is on (from an invite link), if known
+  function join(code, on) {
     const c = cleanCode(code);
     if (!c) { error = 'A room code is 4 or 5 letters or digits, like KQ7X.'; return false; }
     if (room && room.code === c && status !== 'off') return true;   // already there
-    begin({ code: c });
+    begin({ code: c, on: typeof on === 'string' ? on : '' });
     return true;
   }
   function begin(w) {
@@ -161,9 +205,30 @@ G.Net = (function () {
     mode = (w.host ? w.p2p || !server() : p2pCode) ? 'p2p' : 'server';
     if (mode === 'p2p' && !p2pOk()) { error = 'This browser cannot do peer-to-peer games.'; return; }
     want = w;
+    if (mode === 'server') {
+      // Host on the picked server. Join there too (or where the invite link says), and if the
+      // game isn't there, look on the website's other servers (nextServer).
+      const l = choices();
+      cur = (w.on && l.find((s) => s.id === w.on)) || picked();
+      w.left = w.code ? l.filter((s) => s !== cur) : [];
+    }
     status = 'connecting'; tryStart = now(); tryAt = 0;
     newAttempt();
     openSocket();
+  }
+  // Joining by code, and the game wasn't on this server (or it can't be reached): try the next of
+  // the website's servers. False when there is none left.
+  function nextServer() {
+    if (mode !== 'server' || status !== 'connecting' || !want || !want.code || !want.left || !want.left.length) return false;
+    if (!choices().length) return false;   // (?server= or the page's own server decides: no others)
+    const s = ws;
+    ws = null;
+    if (s) { try { s.close(); } catch (e) { /* ignore */ } }
+    cur = want.left.shift();
+    tryStart = now(); tryAt = 0;
+    newAttempt();
+    openSocket();
+    return true;
   }
   function newAttempt() { attempt++; fails = 0; probe.busy = false; probe.next = 0; }
   function openSocket() {
@@ -199,14 +264,14 @@ G.Net = (function () {
     const a = attempt, t0 = now();
     probe.busy = true; probe.at = t0;
     let p;
-    try { p = fetch(server() + '/health', { cache: 'no-store' }).then(isServer); } catch (e) { p = Promise.reject(e); }
+    try { p = fetch(server() + ALIVE, { cache: 'no-store' }).then(isServer); } catch (e) { p = Promise.reject(e); }
     // anything but our server's "ok" (an error page, a school filter, nothing at all) counts as a failure
     p.then((ok) => { if (a === attempt) fails = ok ? 0 : fails + 1; },
       () => { if (a === attempt) fails = now() - t0 < FAST ? fails + 1 : 0; })
       .finally(() => {
         if (a !== attempt) return;
         probe.busy = false; probe.next = now() + RETRY_EVERY;
-        if (status === 'connecting' && mode === 'server' && fails >= FAST_FAILS) unreachable();
+        if (status === 'connecting' && mode === 'server' && fails >= FAST_FAILS && !nextServer()) unreachable();
       });
   }
   // what a peer-to-peer link should do (see G.P2P.open)
@@ -219,9 +284,11 @@ G.Net = (function () {
   // (It never switches by itself: the host picks peer-to-peer on the Host row.)
   const offerP2P = () => mode === 'server' && status === 'connecting' && !!(want && want.host) && p2pOk();
   function unreachable() {
+    const nm = serverName();
     stop(mode === 'p2p' ? 'Could not reach the peer-to-peer matchmaker. This network may block it.'
-      : offerP2P() ? "Can't reach the online server (blocked or down). Host peer-to-peer instead: left/right on Host."
-        : 'Could not reach the online server. This network may block it, or it is down.');
+      : offerP2P() && many() ? "Can't reach " + nm + ': blocked or down. Pick another server, or host peer-to-peer.'
+        : offerP2P() ? "Can't reach the online server (blocked or down). Host peer-to-peer instead: left/right on Host."
+          : 'Could not reach ' + nm + '. This network may block it, or it is down.');
   }
   function helloMsg() {
     const m = { t: 'hello', v: PROTOCOL, name: conf().name, color: myColor() };
@@ -242,7 +309,7 @@ G.Net = (function () {
     ws = null;
     bye(s);
     if (s) { try { s.close(); } catch (e) { /* ignore */ } }
-    status = 'off'; myId = 0; forgetPlayers(); pendingGo = null; want = null; room = null; hostName = null;
+    status = 'off'; myId = 0; forgetPlayers(); pendingGo = null; want = null; room = null; hostName = null; cur = null;
     error = msg || '';
   }
   function leave() {
@@ -272,9 +339,11 @@ G.Net = (function () {
         else if (!n) say('hosting a ' + kind() + ' game - code ' + room.code, K.good);
         else say('joined ' + room.name + ' - ' + n + (n > 1 ? ' others' : ' other') + ' here', K.good);
         lastSent = ''; awakeT = now(); hostName = h;
+        if (mode === 'server' && cur && choices().includes(cur)) pickServer(cur.id);   // the Server row: where the game is
         break;
       }
       case 'nope': {
+        if (m.why === 'no-room' && nextServer()) break;   // joining: maybe it's on another of the servers
         const code = want && want.code ? want.code : room ? room.code : '';
         const was = status === 'reconnecting';
         stop((NOPE[m.why] || (() => 'The server said no (' + cleanText(m.why, 20) + ').'))(code));
@@ -310,20 +379,27 @@ G.Net = (function () {
     const base = server();
     if (!base || games.busy || (!force && now() - games.at < LIST_EVERY)) return;
     games.busy = true; games.started = now();
+    const gen = games.gen;            // (another server picked meanwhile: this answer is old news)
     let ctl = null;
     try { ctl = new AbortController(); } catch (e) { /* old browser: no timeout */ }
     const timer = setTimeout(() => { if (ctl) ctl.abort(); }, (GIVE_UP - 10) * 1000);
     fetch(base + '/rooms', { cache: 'no-store', signal: ctl ? ctl.signal : undefined })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status))))
       .then((j) => {
+        if (gen !== games.gen) return;
         games.list = (Array.isArray(j && j.rooms) ? j.rooms : []).slice(0, 40)
           .map((g) => ({ code: cleanCode(g && g.code), name: cleanText(g && g.name, 24) || 'a game', n: (g && g.n) | 0 }))
           .filter((g) => g.code);
         games.max = (j.max | 0) || 16;
         games.state = 'ok';
       })
-      .catch(() => { games.state = 'err'; games.list = []; })
-      .finally(() => { clearTimeout(timer); games.busy = false; games.at = now(); });
+      .catch(() => { if (gen === games.gen) { games.state = 'err'; games.list = []; } })
+      .finally(() => { clearTimeout(timer); if (gen === games.gen) { games.busy = false; games.at = now(); } });
+  }
+  // another server was picked: forget the list (the Multiplayer screen fetches the new one)
+  function resetGames() {
+    games.gen++;
+    Object.assign(games, { list: [], state: 'idle', busy: false, at: -1e9 });
   }
   function gamesText() {
     if (!server()) return '';
@@ -338,6 +414,8 @@ G.Net = (function () {
     if (!room || !/^https?:$/.test(location.protocol)) return '';   // opened from a file: no link to share
     let keep = '';                  // testing options travel along, where they count at all (this computer)
     for (const k of ['server', 'signal']) if (G.devParam(k)) keep += '&' + k + '=' + encodeURIComponent(G.devParam(k));
+    // which of the website's servers the game is on (on= only picks from CFG.NET_SERVERS, so it's safe)
+    if (!room.p2p && cur && choices().includes(cur)) keep += '&on=' + encodeURIComponent(cur.id);
     return location.origin + location.pathname + '?room=' + room.code + keep;
   }
   function copyInvite() {
@@ -512,11 +590,14 @@ G.Net = (function () {
     const t = now();
     if (status === 'connecting' || status === 'reconnecting') {
       if (t - tryStart > GIVE_UP) {
+        if (nextServer()) return;
         const was = status === 'reconnecting';
+        const nm = serverName();
         stop(was ? 'Lost the connection to the game.'
           : mode === 'p2p' ? 'Could not connect. Check the internet connection, or try again later.'
-            : offerP2P() ? 'The online server is not answering. Try again later, or host peer-to-peer.'
-              : 'Could not reach the online server. Check the internet connection, or try again later.');
+            : offerP2P() && many() ? capital(nm) + ' is not answering. Try again later, or pick another server.'
+              : offerP2P() ? 'The online server is not answering. Try again later, or host peer-to-peer.'
+                : 'Could not reach ' + nm + '. Check the internet connection, or try again later.');
         if (was) say('could not get back into the game', K.warn);
         return;
       }
@@ -658,6 +739,8 @@ G.Net = (function () {
     event, chatPrompt, goTo, where, say, drawFeed, drawHud, statusText, mute, isMuted, recordFx,
     isHost: (p) => !!(room && room.p2p && p && p.id === 1),    // peer-to-peer: the host always has id 1
     server, refreshGames, gamesText, inviteLink, copyInvite, official, p2pPrefix,
+    servers, choices, picked, pickServer, serverName,
+    current: () => (status !== 'off' && cur ? cur : picked()),   // the server in use, else the picked one
     protocol: PROTOCOL,
     get mode() { return mode; },
     get connected() { return status === 'on'; },
@@ -678,7 +761,10 @@ G.Net = (function () {
   const CFG = G.CFG, K = CFG.COLORS, COLS = CFG.VIEW_COLS, ROWS = CFG.SCREEN_ROWS;
   const N = G.Net;
   const R = () => G.Render;
-  const COL_L = 8, COL_V = 27, TOP = 3, STATUS_ROW = 7, LIST_HEAD = 10, LIST_TOP = 11, LIST_ROWS = 5, IP_ROW = 16, BACK_ROW = 17;
+  const COL_L = 8, COL_V = 27, TOP = 3, IP_ROW = 16, BACK_ROW = 17;
+  // where the status lines and the list go: below 3 menu rows, or 4 (with the Server row: then the
+  // list shows 4 rows instead of 5)
+  const LAYOUT = { 3: { status: 7, head: 10, top: 11, rows: 5 }, 4: { status: 8, head: 11, top: 12, rows: 4 } };
   // what Host makes, as left/right on its row switches it (see G.Net.hostKind)
   const KINDS = ['private', 'public', 'p2p'], KIND_LABEL = { private: 'private', public: 'public', p2p: 'peer-to-peer' };
   // split a line at spaces so it fits in w columns
@@ -700,7 +786,7 @@ G.Net = (function () {
       const ps = N.players;
       this.sel = N.inGame ? (ps.length ? 'p' + ps[0].id : 'back') : 'host';
       this.idx = 0; this.scroll = 0; this.msg = ''; this.msgT = 0;
-      if (arg.join && !N.join(arg.join)) this.flash(N.error);
+      if (arg.join && !N.join(arg.join, arg.on)) this.flash(N.error);
       N.refreshGames(true);
     },
     leaveTo() {
@@ -716,6 +802,15 @@ G.Net = (function () {
         list.push({ key: 'leave', label: 'Leave this game', action: () => N.leave() });
         if (st === 'on') for (const p of N.players) list.push({ key: 'p' + p.id, player: p, action: () => N.goTo(p), change: () => N.mute(p) });
       } else {
+        // which of the website's online servers (when it has more than one): left/right switches.
+        // While connecting it shows the one being tried, and can't be changed.
+        const ch = N.choices();
+        if (ch.length > 1) {
+          const busy = st === 'connecting';
+          list.push({ key: 'srv', label: 'Server', toggle: N.current().name.slice(0, 20), width: Math.max(...ch.map(s => Math.min(20, s.name.length))),
+            dim: busy || (N.hostKind() === 'p2p' && N.p2pOk()),   // (dim: locked, or Host makes peer-to-peer games)
+            change: busy ? null : (d) => N.pickServer(d) });
+        }
         if (st === 'connecting') list.push({ key: 'cancel', label: 'Cancel', action: () => N.leave() });
         else if (!N.server()) list.push({ key: 'host', label: 'Host a game', action: () => N.host(false) });   // peer-to-peer: code or link only
         else {
@@ -763,9 +858,9 @@ G.Net = (function () {
       if (it.change && (inp.rep.mLeft || inp.rep.mRight)) it.change(inp.rep.mRight ? 1 : -1);
       else if (inp.hit.confirm) { if (it.action) it.action(); else if (it.change) it.change(1); }
     },
-    // the scrolling list (players in the game, or public games): rows LIST_TOP.. LIST_TOP+LIST_ROWS-1
+    // the scrolling list (players in the game, or public games): rows L.top .. L.top + L.rows - 1
     drawList(entries, drawRow) {
-      const r = R();
+      const r = R(), L = this.lay, LIST_TOP = L.top, LIST_ROWS = L.rows;
       const si = entries.findIndex(it => it.key === this.sel);
       if (si >= 0) {
         if (si < this.scroll) this.scroll = si;
@@ -785,18 +880,19 @@ G.Net = (function () {
       if (this.back === 'pause') r.box(0, 0, COLS, ROWS);
       r.titleCenter(1, 'MULTIPLAYER');
       const items = this.items();
+      const L = this.lay = LAYOUT[items.filter(it => !it.player && !it.game && it.key !== 'back').length > 3 ? 4 : 3];
       let row = TOP;
       for (const it of items) {
         if (it.player || it.game) continue;
         const y = it.key === 'back' ? BACK_ROW : row++;
         const sel = this.sel === it.key;
         r.text(COL_L - 2, y, sel ? '>' : ' ', K.accent);
-        r.text(COL_L, y, it.label, sel ? K.accent : K.text);
+        r.text(COL_L, y, it.label, sel ? K.accent : it.dim ? K.textDim : K.text);
         if (it.key === 'name') {
           r.text(COL_V, y, c.name, K.text);
           r.text(COL_V + c.name.length + 2, y, '@', N.myColor());
         }
-        if (it.toggle) r.text(COL_V, y, '< ' + it.toggle.padEnd(12) + ' >', sel ? K.text : K.textDim);
+        if (it.toggle) r.text(COL_V, y, '< ' + it.toggle.padEnd(Math.max(12, it.width || 0)) + ' >', sel ? K.text : K.textDim);
       }
 
       // status: what is going on, or why it didn't work
@@ -813,11 +909,11 @@ G.Net = (function () {
       }
       if (N.inGame && N.room) lines.push('friends join with the code ' + N.room.code);
       const wrapped = [].concat(...lines.map(l => wrap(l, COLS - 4))).slice(0, 2);
-      wrapped.forEach((l, i) => r.textCenter(STATUS_ROW + i, l, i && N.inGame ? K.accent : color));
+      wrapped.forEach((l, i) => r.textCenter(L.status + i, l, i && N.inGame ? K.accent : color));
 
       if (N.inGame) {
         const ps = items.filter(it => it.player);
-        r.text(4, LIST_HEAD, st !== 'on' ? '' : ps.length ? 'in this game  (Enter: go where they are)' : 'nobody else here yet', K.textDim);
+        r.text(4, L.head, st !== 'on' ? '' : ps.length ? 'in this game  (Enter: go where they are)' : 'nobody else here yet', K.textDim);
         this.drawList(ps, (it, y, sel) => {
           const p = it.player, mut = N.isMuted(p);
           r.text(COL_L, y, p.name, mut ? K.textDim : p.color);
@@ -826,8 +922,9 @@ G.Net = (function () {
       } else if (N.server()) {
         const gs = items.filter(it => it.game);
         const note = N.gamesText();
-        r.text(4, LIST_HEAD, gs.length ? 'public games  (Enter: join)' : 'public games', K.textDim);
-        if (note && !gs.length) r.text(COL_L, LIST_TOP, note, K.textDim);
+        const on = N.choices().length > 1 ? ' on ' + N.picked().name.slice(0, 20) : '';   // (each server has its own)
+        r.text(4, L.head, 'public games' + on + (gs.length ? '  (Enter: join)' : ''), K.textDim);
+        if (note && !gs.length) r.text(COL_L, L.top, note, K.textDim);
         this.drawList(gs, (it, y, sel) => {
           const g = it.game;
           r.text(COL_L, y, g.name, sel ? K.accent : K.text);
@@ -845,7 +942,8 @@ G.Net = (function () {
       // the chat key, if one of them works here (Enter chooses in this menu)
       const ck = G.Binds.get().chat.filter(c => c !== 'Enter' && c !== 'NumpadEnter')[0];
       const chat = N.connected && ck ? '   ' + G.Input.keyName(ck) + ' chat' : '';
-      r.textCenter(ROWS - 2, sel && sel.toggle ? 'Enter host   left/right private, public, p2p   Esc back'
+      r.textCenter(ROWS - 2, sel && sel.key === 'srv' && sel.change ? 'left/right pick a server   Esc back'
+        : sel && sel.toggle ? 'Enter host   left/right private, public, p2p   Esc back'
         : sel && sel.player ? 'Enter go there   left/right mute' + chat + '   Esc back' : 'Enter choose' + chat + '   Esc back', K.textDim);
     },
   };
