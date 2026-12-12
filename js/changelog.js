@@ -1,0 +1,78 @@
+'use strict';
+// What's new: the list of updates. The game shows it as a popup the first time someone opens it
+// after an update, and any time from Title > What's new.
+//
+// To add an update: copy an entry to the TOP of the list and change it.
+//   version: must be different from every other entry (the popup appears when the top version is
+//            one this browser hasn't seen yet). Just count up: '1.6', '1.7', ...
+//   date:    optional, shown next to the version.
+//   title:   optional, one short line.
+//   changes: one line of text for each change. Long lines wrap by themselves.
+// Keep the commas and quotes as they are. An apostrophe inside a line needs a backslash: 'isn\'t'.
+// Letters like c with a caron show as plain c (the game draws ASCII only).
+G.CHANGELOG = [
+  {
+    version: '1.5',
+    date: '2026-12-12',
+    title: '',
+    changes: [
+      'added export/import saves (keeps track of everything instead of the previous settings-only saves)',
+    ],
+  },
+  {
+    version: '1.4',
+    date: '2026-12-12',
+    title: 'Checkpoints, a block font and a roomier editor',
+    changes: [
+      'New tile: the checkpoint flag. Touch it and you come back there after a death, until you leave the room.',
+      'New tile: the death square, a red #. It kills from every side, like spikes.',
+      'Options > Font: a new block font, chunky letters with a 3D edge. Its shapes don\'t match the hitboxes exactly.',
+      'Options > Screen shake: turns off the shaking and the short freeze when you dash, die or hit a spring.',
+      'Editor: the mouse wheel zooms, Z shows the whole room, and the view moves with the arrows, middle drag or Space + drag.',
+      'Editor: tiles come in numbered groups. Press a group\'s number, then the tile\'s number.',
+      'Editor: X picks the eraser, and the help page (H) is easier to read.',
+    ],
+  },
+  {
+    version: '1.3',
+    date: '2026-12-12',
+    title: 'Host your way, take your settings along',
+    changes: [
+      'Multiplayer: left/right on "Host a game" picks a private, public or peer-to-peer game.',
+      'If the online server can\'t be reached, hosting now stops and tells you, instead of switching to peer-to-peer by itself.',
+      'Options > Export / Import settings: your options, colors, keys and multiplayer name in one file.',
+      'Editor: renaming rooms and levels uses the game\'s own text box.',
+      'Fixed: running the self-test from the pause menu no longer drops the level you were playing.',
+    ],
+  },
+  {
+    version: '1.2',
+    date: '2026-12-11',
+    title: 'Livelier multiplayer',
+    changes: [
+      'You can see other players\' dust, dash trails, deaths, squash and slant.',
+      'Chat has its own key in Options > Controls (T or Enter), and works on the Multiplayer screen too.',
+      'Controls: Backspace while choosing a key leaves that slot empty.',
+      'You get a notice when someone joins your level or starts playing one.',
+      'Peer-to-peer: you\'re told when someone else takes over as host, and the host is marked in the player list.',
+      'A game closes as soon as its last player leaves.',
+    ],
+  },
+  {
+    version: '1.1',
+    date: '2026-12-11',
+    title: 'One website',
+    changes: [
+      'Hosting from the website uses the online server: 4-letter codes and a list of public games.',
+      'Invite links that use the server\'s address open the game\'s website.',
+    ],
+  },
+  {
+    version: '1.0',
+    date: '2026-12-11',
+    title: 'Textscape is online',
+    changes: [
+      'The first version on the web: 8 levels, a level editor, options and assists, and online and peer-to-peer multiplayer.',
+    ],
+  },
+];

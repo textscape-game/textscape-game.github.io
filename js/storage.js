@@ -1,14 +1,29 @@
 'use strict';
 // localStorage wrapper. Falls back to memory (no saving) if storage is unavailable.
+// Saves belong to this browser and this site only: the website, a copy opened from a file and a
+// local server each have their own. Updates to the game don't touch them.
 G.Store = (function () {
   const mem = {};
-  let ok = false;
+  let ok = false, failed = false;
   try {
     const k = '__textscape_test';
     window.localStorage.setItem(k, '1');
     window.localStorage.removeItem(k);
     ok = true;
   } catch (e) { ok = false; }
+
+  // fresh: nothing of the game's was saved here before this visit (someone playing for the first
+  // time; they don't get the "what's new" popup). Checked before anything below writes.
+  let fresh = true;
+  if (ok) {
+    try {
+      const LS = window.localStorage;
+      for (let i = 0; i < LS.length && fresh; i++) {
+        const k = LS.key(i) || '';
+        if (k.startsWith(G.CFG.STORE_PREFIX) || k.startsWith(G.CFG.OLD_STORE_PREFIX)) fresh = false;
+      }
+    } catch (e) { /* blocked: treat as fresh */ }
+  }
 
   // The game used to be called Glyph Dash: copy its saves (progress, levels, keys...) once.
   if (ok) {
@@ -34,9 +49,16 @@ G.Store = (function () {
   function set(k, val) {
     const raw = JSON.stringify(val);
     mem[key(k)] = raw;
-    if (ok) { try { window.localStorage.setItem(key(k), raw); } catch (e) { /* quota or blocked */ } }
+    if (ok) {
+      try { window.localStorage.setItem(key(k), raw); failed = false; } catch (e) { failed = true; /* full or blocked */ }
+    }
   }
-  return { get, set, available: () => ok };
+  return {
+    get, set,
+    available: () => ok,
+    failed: () => failed,   // the last save didn't go through (the title screen says so)
+    get fresh() { return fresh; },
+  };
 })();
 
 // ---------- settings (Options & assist) ----------
@@ -59,26 +81,37 @@ G.cleanSettings = function (raw, base) {
 G.loadSettings = function () { G.Settings = G.cleanSettings(G.Store.get('settings', {}), G.DEFAULT_SETTINGS); };
 G.saveSettings = function () { G.Store.set('settings', G.Settings); };
 
-// Options > Export / Import settings: your options, key bindings, multiplayer name and host choice
-// in one JSON file, to take them to another browser or computer. Progress and levels are not in it
-// (levels have their own export in the editor).
-G.SettingsFile = (function () {
-  const MARK = { game: 'textscape', kind: 'settings', version: 1 };
-  const NAME = 'textscape-settings.json';
+// Options > Export / Import saves: everything the game keeps in this browser, in one JSON file:
+// options, key bindings, multiplayer name and host choice, best times and collectibles, and your
+// levels. It's how to move saves to another browser or computer (or between the website and a copy
+// opened from a file), and a backup in case the browser clears its site data.
+// Importing never deletes anything: settings are replaced, progress keeps the better of the two,
+// levels are added (a level that is already here with other contents comes in as a copy).
+// Settings files from before 2026-12-13 (kind 'settings': no progress, no levels) still import.
+G.SaveFile = (function () {
+  const MARK = { game: 'textscape', kind: 'saves', version: 1 };
+  const OLD_KIND = 'settings';
+  const NAME = 'textscape-saves.json';
+  const MAX_LEVELS = 500;
   function build() {
     const out = Object.assign({}, MARK, { settings: Object.assign({}, G.Settings), keys: G.Binds.get() });
     if (G.Net) out.multiplayer = { name: G.Net.conf().name, host: G.Net.hostKind() };
+    out.progress = G.Progress.all();
+    out.levels = G.Custom.list();
     return out;
   }
-  // Use the settings in a file's text. Sections the file doesn't have stay as they are; bad values
-  // are replaced by the current ones. Throws an Error (with a message for the player) if it isn't one.
+  // Use a file's text. Sections the file doesn't have stay as they are; bad values are replaced by
+  // the current ones. Throws an Error (with a message for the player) if it isn't a Textscape file.
+  // Returns what came in: { settings, progress, levels: { added, copies, same, bad } }.
   function apply(text) {
     let d;
     try { d = JSON.parse(text); } catch (e) { throw new Error('that file is not JSON'); }
-    if (!d || typeof d !== 'object' || d.game !== MARK.game || d.kind !== MARK.kind) {
-      throw new Error('that is not a Textscape settings file');
+    if (!d || typeof d !== 'object' || d.game !== MARK.game || (d.kind !== MARK.kind && d.kind !== OLD_KIND)) {
+      throw new Error('that is not a Textscape saves file');
     }
+    const got = { settings: false, progress: 0, levels: null };
     if (d.settings && typeof d.settings === 'object') {
+      got.settings = true;
       const color = G.Settings.color;
       Object.assign(G.Settings, G.cleanSettings(d.settings, G.Settings));
       G.saveSettings();
@@ -90,14 +123,71 @@ G.SettingsFile = (function () {
       if (typeof mp.name === 'string') G.Net.setName(mp.name);       // (ignored if it isn't a usable name)
       if (typeof mp.host === 'string') G.Net.setHostKind(mp.host);
     }
+    if (d.progress && typeof d.progress === 'object' && !Array.isArray(d.progress)) {
+      for (const k of Object.keys(d.progress).slice(0, 5000)) if (G.Progress.merge(k, d.progress[k])) got.progress++;
+    }
+    if (Array.isArray(d.levels)) got.levels = importLevels(d.levels.slice(0, MAX_LEVELS));
+    return got;
   }
-  return { NAME, build, apply, text: () => JSON.stringify(build(), null, 2) };
+  // A level keeps its id when that id is free here, so its best times and collectibles still match.
+  function importLevels(list) {
+    const n = { added: 0, copies: 0, same: 0, bad: 0 };
+    const body = (l) => JSON.stringify({ name: l.name, rooms: l.rooms });
+    for (const raw of list) {
+      let clean;
+      try { clean = G.Editor.sanitize(raw); } catch (e) { n.bad++; continue; }
+      const id = raw && typeof raw.id === 'string' && /^[a-z0-9_-]{1,40}$/i.test(raw.id) ? raw.id : null;
+      const here = id && G.Custom.get(id);
+      if (here) {
+        let same = false;
+        try { same = body(G.Editor.sanitize(here)) === body(clean); } catch (e) { /* a broken level here: keep both */ }
+        if (same) { n.same++; continue; }
+        G.Custom.create(clean, clean.name.slice(0, 31) + ' (backup)');
+        n.copies++;
+      } else if (id) {
+        G.Custom.put({ id, name: clean.name, rooms: clean.rooms });
+        n.added++;
+      } else {
+        G.Custom.create(clean, clean.name);
+        n.added++;
+      }
+    }
+    return n;
+  }
+  // For the Options message line (54 characters): "Loaded settings, progress, 3 levels (1 as a copy)."
+  function describe(got) {
+    const parts = [];
+    if (got.settings) parts.push('settings');
+    if (got.progress) parts.push('progress');
+    const L = got.levels || { added: 0, copies: 0, same: 0, bad: 0 };
+    const n = L.added + L.copies;
+    if (n) parts.push(n + (n === 1 ? ' level' : ' levels') + (L.copies ? (L.copies === 1 ? ' (1 as a copy)' : ' (' + L.copies + ' as copies)') : ''));
+    let msg = parts.length ? 'Loaded ' + parts.join(', ') + '.' : 'Nothing new in that file.';
+    if (L.same && !n) msg += ' Its levels are here already.';
+    if (L.bad) msg += ' Skipped ' + L.bad + ' broken.';
+    return msg;
+  }
+  return { NAME, build, apply, describe, text: () => JSON.stringify(build(), null, 2) };
 })();
 
 // Per-level progress: { [levelKey]: { best, collected: [ids], cleared } }
 G.Progress = (function () {
   let cache = null;
   function all() { if (!cache) cache = G.Store.get('progress', {}) || {}; return cache; }
+  // Progress from a saves file, joined with what's here: the better best time, every collectible
+  // either one has, cleared if either is. Returns true if it was usable.
+  function merge(k, p) {
+    if (typeof k !== 'string' || !/^[bc]:/.test(k) || k.length > 80 || !p || typeof p !== 'object') return false;
+    const best = typeof p.best === 'number' && isFinite(p.best) && p.best > 0 ? p.best : null;
+    const ids = Array.isArray(p.collected) ? p.collected.filter(x => typeof x === 'string' && /^\d{1,3}:\d{1,4}:\d{1,4}$/.test(x)).slice(0, 1000) : [];
+    if (best == null && !ids.length && p.cleared !== true) return false;
+    update(k, (pr) => {
+      if (best != null && (pr.best == null || best < pr.best)) pr.best = best;
+      for (const id of ids) if (!pr.collected.includes(id)) pr.collected.push(id);
+      if (p.cleared === true) pr.cleared = true;
+    });
+    return true;
+  }
   function get(k) {
     const p = all()[k];
     return p ? p : { best: null, collected: [], cleared: false };
@@ -110,7 +200,7 @@ G.Progress = (function () {
     G.Store.set('progress', a);
   }
   function reset() { cache = {}; G.Store.set('progress', cache); }
-  return { get, update, reset };
+  return { get, update, reset, merge, all };
 })();
 
 // Custom levels made in the editor: [{ id, name, rooms: [{ name, map: [..], bottomExit }] }]

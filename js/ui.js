@@ -191,9 +191,16 @@
         { label: 'Multiplayer', action: () => G.Game.setScene('multi', { back: 'title' }) },
         { label: 'Level editor', action: () => G.Game.setScene('select', { mode: 'edit' }) },
         { label: 'Options & assist', action: () => G.Game.setScene('options', { back: 'title' }) },
+        { label: "What's new", action: () => G.Game.setScene('news', { back: 'title' }) },
       ]);
     },
-    update() { this.t += CFG.DT; this.menu.update(); },
+    update() {
+      if (!G.News.checked) {   // (once per page load)
+        G.News.checked = true;
+        if (G.News.unseen()) { G.Game.setScene('news', { back: 'title' }); return; }
+      }
+      this.t += CFG.DT; this.menu.update();
+    },
     draw() {
       drawLogo(3, this.t);
       R().textCenter(9, 'an ASCII precision platformer', K.textDim);
@@ -210,7 +217,10 @@
       if (G.builtinProblems && G.builtinProblems.length) {
         R().text(0, 0, ('! ' + G.builtinProblems.length + ' level problem(s): ' + G.builtinProblems[0]).slice(0, COLS), K.error);
       }
+      // the bottom line: why saves may be missing
       if (!G.Store.available()) R().textCenter(ROWS - 1, 'storage unavailable: progress will not be saved', K.warn);
+      else if (G.Store.failed()) R().textCenter(ROWS - 1, 'could not save: browser storage is full or blocked', K.warn);
+      else if (G.devLocal()) R().textCenter(ROWS - 1, 'local copy: saves here are separate from the website', K.textDim);
     },
   };
 
@@ -352,8 +362,8 @@
         { label: 'Air dashes', value: () => (S().airDashes === 0 ? 'inf' : String(S().airDashes)), change: (d) => { const o = [1, 2, 0]; S().airDashes = o[(o.indexOf(S().airDashes) + (d > 0 ? 1 : 2)) % 3]; save(); } },
         toggle('Invincibility', 'invincible'),
         { header: true, label: '' },
-        { label: 'Export settings', action: () => this.exportSettings() },
-        { label: 'Import settings', action: () => this.importSettings() },
+        { label: 'Export saves', note: 'Settings, keys, progress and your levels, in one file.', action: () => this.exportSaves() },
+        { label: 'Import saves', note: 'Adds levels and progress. It never deletes any.', action: () => this.importSaves() },
         // (the self-test comes back here, to Options opened from wherever this one was)
         { label: 'Run self-test', action: () => G.Game.setScene('selftest', { back: 'options', optionsBack: this.back }) },
         { label: 'Reset progress', action: () => {
@@ -367,16 +377,15 @@
     leaveTo() {
       G.Game.setScene(this.back === 'pause' ? 'pause' : 'title');
     },
-    // settings file: everything on this screen and in Controls, plus your multiplayer name
-    exportSettings() {
-      G.UI.download(G.SettingsFile.NAME, G.SettingsFile.text());
-      this.msg = 'Saved ' + G.SettingsFile.NAME + ' (see your downloads).';
+    // the saves file (G.SaveFile): this screen and Controls, your multiplayer name, progress, levels
+    exportSaves() {
+      G.UI.download(G.SaveFile.NAME, G.SaveFile.text());
+      this.msg = 'Saved ' + G.SaveFile.NAME + ' (see your downloads).';
     },
-    importSettings() {
-      G.UI.pickFile((text, name) => {
+    importSaves() {
+      G.UI.pickFile((text) => {
         try {
-          G.SettingsFile.apply(text);
-          this.msg = 'Settings loaded from ' + name + '.';
+          this.msg = G.SaveFile.describe(G.SaveFile.apply(text));
         } catch (e) {
           this.msg = 'Not loaded: ' + e.message + '.';
         }
@@ -462,7 +471,160 @@
     },
   };
 
+  // ---------- what's new (the changelog in js/changelog.js) ----------
+  // A popup over the title screen the first time someone opens the game after an update (when the
+  // top version in the changelog hasn't been seen in this browser), and any time from Title >
+  // What's new. People playing for the very first time don't get the popup.
+  G.News = {
+    checked: false,   // the title screen has considered the popup on this page load
+    // the changelog, checked (it's written by hand): entries need a version; text becomes ASCII
+    list() {
+      const raw = Array.isArray(G.CHANGELOG) ? G.CHANGELOG : [];
+      const str = (v) => (typeof v === 'string' || typeof v === 'number' ? G.toAscii(String(v)).trim() : '');
+      return raw.filter(e => e && str(e.version)).map(e => ({
+        version: str(e.version), date: str(e.date), title: str(e.title),
+        changes: (Array.isArray(e.changes) ? e.changes : []).map(str).filter(Boolean),
+      }));
+    },
+    latest() { const l = this.list(); return l.length ? l[0].version : null; },
+    unseen() {
+      const v = this.latest();
+      if (v == null || G.Store.get('seenVersion', null) === v) return false;
+      if (G.Store.fresh) { this.markSeen(); return false; }   // a first visit: nothing is new to them
+      return true;
+    },
+    markSeen() { const v = this.latest(); if (v != null) G.Store.set('seenVersion', v); },
+  };
+
+  // The popup: a box with the updates, newest first, scrolled with the arrows (and W/S), Page
+  // Up/Down, Home/End, the mouse wheel or a click on the scroll bar.
+  const NB = { col: 3, row: 1, w: COLS - 6, h: ROWS - 2 };   // the box
+  const NT = { col: 5, w: 44, row: 3, rows: 18 };             // the text inside it
+  const N_BAR = NB.col + NB.w - 3;                              // the scroll bar's column
+  const LINE_PX = 33;                                           // wheel movement per line (a notch: 3 lines)
+
+  // word-wrap one line of text to a width (a word longer than that is cut)
+  function wrap(text, width) {
+    const out = [];
+    let cur = '';
+    for (let word of text.split(/\s+/).filter(Boolean)) {
+      while (word.length > width) {
+        if (cur) { out.push(cur); cur = ''; }
+        out.push(word.slice(0, width)); word = word.slice(width);
+      }
+      if (!cur) cur = word;
+      else if (cur.length + 1 + word.length <= width) cur += ' ' + word;
+      else { out.push(cur); cur = word; }
+    }
+    if (cur) out.push(cur);
+    return out.length ? out : [''];
+  }
+  // the changelog as screen lines; each line is a list of [column offset, text, color]
+  function newsLines() {
+    const lines = [], list = G.News.list();
+    if (!list.length) lines.push([[0, 'No updates listed yet.', K.textDim]]);
+    list.forEach((e, i) => {
+      if (i) lines.push([]);
+      const head = 'v' + e.version;
+      const first = [[0, head, K.accent]];
+      if (e.date) first.push([head.length + 2, e.date, K.textDim]);
+      if (i === 0) first.push([NT.w - 6, 'latest', K.good]);
+      lines.push(first);
+      if (e.title) for (const l of wrap(e.title, NT.w)) lines.push([[0, l, K.warn]]);
+      if (!e.changes.length) lines.push([[0, 'No notes for this update.', K.textDim]]);
+      for (const c of e.changes) {
+        wrap(c, NT.w - 2).forEach((l, j) => lines.push(j ? [[2, l, K.text]] : [[0, '-', K.textDim], [2, l, K.text]]));
+      }
+    });
+    return lines;
+  }
+  const news = {
+    enter(arg) {
+      this.back = arg.back || 'title';
+      this.lines = newsLines();
+      this.scroll = 0;
+      this.wheel = 0;
+      G.News.markSeen();
+    },
+    maxScroll() { return Math.max(0, this.lines.length - NT.rows); },
+    scrollBy(d) { this.scroll = G.clamp(this.scroll + d, 0, this.maxScroll()); },
+    close() { G.Game.setScene(this.back); },
+    update() {
+      const inp = I();
+      if (inp.hit.back || inp.hit.confirm) { this.close(); return; }
+      let d = 0;
+      if (inp.rep.mUp) d--;
+      if (inp.rep.mDown) d++;
+      for (const ev of inp.events) {
+        if (ev.code === 'PageUp') d -= NT.rows - 1;
+        else if (ev.code === 'PageDown') d += NT.rows - 1;
+        else if (ev.code === 'Home') d = -1e6;
+        else if (ev.code === 'End') d = 1e6;
+      }
+      if (d) this.scrollBy(d);
+    },
+    // where the scroll bar's thumb is: its first row and length
+    thumb() {
+      const n = this.lines.length, len = Math.max(1, Math.round(NT.rows * NT.rows / n));
+      const max = this.maxScroll();
+      return { top: NT.row + (max ? Math.round((NT.rows - len) * this.scroll / max) : 0), len };
+    },
+    wheelBy(px) {
+      this.wheel = Math.sign(this.wheel) === Math.sign(px) ? this.wheel + px : px;
+      const n = Math.trunc(this.wheel / LINE_PX);
+      if (n) { this.scrollBy(n); this.wheel -= n * LINE_PX; }
+    },
+    click(cell) {
+      const inside = cell.col >= NB.col && cell.col < NB.col + NB.w && cell.row >= NB.row && cell.row < NB.row + NB.h;
+      if (!inside) { this.close(); return; }
+      if (cell.col >= N_BAR - 1 && cell.col <= N_BAR + 1 && cell.row >= NT.row && cell.row < NT.row + NT.rows && this.maxScroll()) {
+        const t = this.thumb();
+        if (cell.row < t.top) this.scrollBy(-(NT.rows - 1));
+        else if (cell.row >= t.top + t.len) this.scrollBy(NT.rows - 1);
+      }
+    },
+    draw() {
+      if (this.back === 'title' && title.menu) {   // the title screen, dimmed, around the box
+        title.draw();
+        R().fillCells(0, 0, COLS, ROWS, 'rgba(11,13,18,0.85)');
+      }
+      R().box(NB.col, NB.row, NB.w, NB.h, K.accent);
+      const cap = " WHAT'S NEW ";
+      R().fillCells(Math.floor((COLS - cap.length) / 2), NB.row, cap.length, 1, K.bg);
+      R().textCenter(NB.row, cap, K.accent);
+      for (let i = 0; i < NT.rows; i++) {
+        const line = this.lines[this.scroll + i];
+        if (line) for (const [dx, t, c] of line) R().text(NT.col + dx, NT.row + i, t, c);
+      }
+      const scrolls = this.maxScroll() > 0;
+      if (scrolls) {
+        const t = this.thumb();
+        for (let i = 0; i < NT.rows; i++) {
+          const on = NT.row + i >= t.top && NT.row + i < t.top + t.len;
+          R().text(N_BAR, NT.row + i, on ? '#' : '|', on ? K.accent : K.wallInner);
+        }
+      }
+      const foot = scrolls ? ' arrows/wheel scroll   Enter close ' : ' Enter close ';
+      const fr = NB.row + NB.h - 1;
+      R().fillCells(Math.floor((COLS - foot.length) / 2), fr, foot.length, 1, K.bg);
+      R().textCenter(fr, foot, K.textDim);
+    },
+  };
+  window.addEventListener('DOMContentLoaded', () => {
+    const cv = document.getElementById('screen');
+    cv.addEventListener('wheel', (e) => {
+      if (G.Game.scene !== 'news') return;
+      e.preventDefault();
+      news.wheelBy(e.deltaY * (e.deltaMode === 1 ? LINE_PX : e.deltaMode === 2 ? LINE_PX * NT.rows : 1));
+    }, { passive: false });
+    cv.addEventListener('mousedown', (e) => {
+      if (G.Game.scene !== 'news' || e.button !== 0) return;
+      news.click(R().eventCell(e));
+    });
+  });
+
   G.Game.register('title', title);
+  G.Game.register('news', news);
   G.Game.register('select', select);
   G.Game.register('options', options);
   G.Game.register('pause', pause);
