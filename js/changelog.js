@@ -12,6 +12,15 @@
 // Letters like c with a caron show as plain c (the game draws ASCII only).
 G.CHANGELOG = [
   {
+    version: '1.8',
+    date: '2026-12-12',
+    title: '',
+    changes: [
+      'the game moved to textscape-game.github.io',
+      'the old address forwards here and brings your saves along',
+    ],
+  },
+  {
     version: '1.7',
     date: '2026-12-12',
     title: '',

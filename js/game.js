@@ -412,6 +412,7 @@ G.Game = (function () {
       G.builtinProblems.push(...v.errors);
     });
     G.builtinProblems.forEach((e) => console.error('[level check] ' + e));
+    G.Move.start();   // saves brought from the old address (#move=...): the title screen asks
 
     const q = new URLSearchParams(location.search);
     if (q.has('selftest')) {

@@ -1,5 +1,6 @@
 # Render Blueprint: one free web service that runs the online server (server.py).
-# The game itself is on GitHub Pages (SITE_URL): this server's front page sends visitors there.
+# The game itself is on GitHub Pages (SITE_URL, https://textscape-game.github.io/ since version 1.8):
+# this server's front page sends visitors there.
 # Free services fall asleep after about 15 quiet minutes; the game wakes them up (that takes up to a minute).
 services:
   - type: web
@@ -11,9 +12,10 @@ services:
     healthCheckPath: /health
     envVars:
       - key: SITE_URL
-        value: https://mladiburneraccount.github.io/textscape/
+        value: https://textscape-game.github.io/
       # Only the game's website may connect (browsers send the page's origin and pages can't fake it),
       # so a copy opened from a file or put online elsewhere, maybe edited, can't join its games.
-      # Must match OFFICIAL_SITE in js/config.js (an origin has no path).
+      # Must match OFFICIAL_SITES in js/config.js (an origin has no path): the address since 1.8, and
+      # the old one for tabs still open there.
       - key: ORIGINS
-        value: https://mladiburneraccount.github.io
+        value: https://textscape-game.github.io,https://mladiburneraccount.github.io

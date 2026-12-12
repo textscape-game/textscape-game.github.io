@@ -9,15 +9,19 @@ G.CFG = {
   OLD_STORE_PREFIX: 'glyphdash.',   // the game's old name: saves under it are copied over once
 
   // Online server for multiplayer (server.py on Render), used only by the game on its website
-  // (OFFICIAL_SITE). A page served by server.py itself (e.g. http://localhost:7878) uses that server.
+  // (OFFICIAL_SITES). A page served by server.py itself (e.g. http://localhost:7878) uses that server.
   // Empty: no online server, games go peer-to-peer.
   // A ?server=... in the address of a local page overrides this (handy for testing).
   NET_SERVER: 'https://textscape.onrender.com',
   // The game's website. Only pages from it play with everyone: they use NET_SERVER and the public
   // peer-to-peer games. Any other copy (opened from a file, from localhost, or a fork put online
   // somewhere else) plays only with other such copies, so an edited copy can't join the real games.
-  // The online server checks it too: ORIGINS in render.yaml must name the same site.
-  OFFICIAL_SITE: 'https://mladiburneraccount.github.io',
+  // The online server checks it too: ORIGINS in render.yaml must name the same sites.
+  // The first is the address since version 1.8; the second is the old one, kept for players who
+  // still have a tab open there (it now only forwards here, bringing their saves along).
+  OFFICIAL_SITES: ['https://textscape-game.github.io', 'https://mladiburneraccount.github.io'],
+  // Where moved saves may come from (#move=..., see G.Move in storage.js).
+  OLD_SITE: 'https://mladiburneraccount.github.io',
 
   // Peer-to-peer games (js/p2p.js): picked on the Multiplayer screen's Host row, and the only
   // kind of game when there is no online server.
@@ -275,9 +279,9 @@ G.devLocal = (loc) => {
   loc = loc || location;
   return loc.protocol === 'file:' || /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(loc.hostname || '');
 };
-// Is this page the game's website (CFG.OFFICIAL_SITE)? Everything else is a "local copy" for
+// Is this page the game's website (CFG.OFFICIAL_SITES)? Everything else is a "local copy" for
 // multiplayer: it never connects to the website's games. (A file page's origin is "null".)
-G.officialSite = (loc) => String((loc || location).origin || '') === G.CFG.OFFICIAL_SITE;
+G.officialSite = (loc) => G.CFG.OFFICIAL_SITES.includes(String((loc || location).origin || ''));
 G.devParam = (name, loc) => {
   loc = loc || location;
   if (!G.devLocal(loc)) return '';

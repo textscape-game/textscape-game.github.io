@@ -268,7 +268,8 @@
       ]);
     },
     update() {
-      if (!G.News.checked) {   // (once per page load)
+      if (G.Move.ready) { G.Game.setScene('move'); return; }   // saves from the old address: ask first
+      if (!G.News.checked && !G.Move.busy) {   // (once per page load)
         G.News.checked = true;
         if (G.News.unseen()) { G.Game.setScene('news', { back: 'title' }); return; }
       }
@@ -712,8 +713,62 @@
     });
   });
 
+  // ---------- saves from the old address (G.Move, version 1.8): asked once, over the title ----------
+  const MB = { col: 6, row: 4, w: COLS - 12, h: 15 };   // the box; text from column 8, 40 wide
+  const move = {
+    enter() { this.lines = G.Move.summary(); this.msg = ''; this.msgColor = K.good; this.t = 0; },
+    update() {
+      const inp = I();
+      this.t += CFG.DT;
+      if (this.msg) {             // after the answer: any key (or a few seconds) goes on
+        if (this.t > 4 || (this.t > 0.2 && (inp.hit.confirm || inp.hit.back))) G.Game.setScene('title');
+        return;
+      }
+      if (inp.hit.confirm) {
+        try {
+          this.msg = G.SaveFile.describe(G.Move.answer(true) || {});
+          this.msgColor = K.good;
+        } catch (e) {
+          this.msg = 'Could not bring them: ' + e.message + '.';
+          this.msgColor = K.warn;
+        }
+        this.t = 0;
+      } else if (inp.hit.back) {
+        G.Move.answer(false);
+        G.Game.setScene('title');
+      }
+    },
+    draw() {
+      if (title.menu) {           // the title screen, dimmed, around the box
+        title.draw();
+        R().fillCells(0, 0, COLS, ROWS, 'rgba(11,13,18,0.85)');
+      }
+      R().box(MB.col, MB.row, MB.w, MB.h, K.accent);
+      const cap = ' YOUR SAVES ';
+      R().fillCells(Math.floor((COLS - cap.length) / 2), MB.row, cap.length, 1, K.bg);
+      R().titleCenter(MB.row, cap);
+      const x = MB.col + 2;
+      R().text(x, MB.row + 2, 'Textscape has a new address:', K.text);
+      R().text(x, MB.row + 3, 'textscape-game.github.io', K.accent);
+      R().text(x, MB.row + 5, 'Bring your saves from the old address?', K.text);
+      this.lines.slice(0, 3).forEach((l, i) => {
+        R().text(x + 2, MB.row + 7 + i, '-', K.textDim);
+        R().text(x + 4, MB.row + 7 + i, l, K.text);
+      });
+      const fr = MB.row + MB.h - 2;
+      if (this.msg) {
+        wrap(this.msg, MB.w - 4).slice(0, 2).forEach((l, i) => R().text(x, fr - 2 + i, l, this.msgColor));
+        R().text(x, fr, 'Enter continue', K.textDim);
+      } else {
+        R().text(x, fr, 'Enter bring them', K.accent);
+        R().text(x + 20, fr, 'Esc no thanks', K.textDim);
+      }
+    },
+  };
+
   G.Game.register('title', title);
   G.Game.register('news', news);
+  G.Game.register('move', move);
   G.Game.register('select', select);
   G.Game.register('options', options);
   G.Game.register('pause', pause);

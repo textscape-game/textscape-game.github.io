@@ -92,8 +92,21 @@ G.saveSettings = function () { G.Store.set('settings', G.Settings); };
 G.SaveFile = (function () {
   const MARK = { game: 'textscape', kind: 'saves', version: 1 };
   const OLD_KIND = 'settings';
+  const MOVE_KIND = 'move';         // saves from the game's old address (G.Move below)
   const NAME = 'textscape-saves.json';
   const MAX_LEVELS = 500;
+  // Saves brought from the old address: { game, kind: 'move', version, store: { settings, binds, net,
+  // progress, custom } }, the values that address kept, as they were stored. Turned into a saves file.
+  function fromMove(d) {
+    const s = d.store && typeof d.store === 'object' ? d.store : {};
+    const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : undefined);
+    const net = obj(s.net);
+    return Object.assign({}, MARK, {
+      settings: obj(s.settings), keys: obj(s.binds), progress: obj(s.progress),
+      levels: Array.isArray(s.custom) ? s.custom : undefined,
+      multiplayer: net ? { name: net.name, host: net.p2p === true ? 'p2p' : net.public === true ? 'public' : 'private' } : undefined,
+    });
+  }
   function build() {
     const out = Object.assign({}, MARK, { settings: Object.assign({}, G.Settings), keys: G.Binds.get() });
     if (G.Net) out.multiplayer = { name: G.Net.conf().name, host: G.Net.hostKind() };
@@ -107,6 +120,7 @@ G.SaveFile = (function () {
   function apply(text) {
     let d;
     try { d = JSON.parse(text); } catch (e) { throw new Error('that file is not JSON'); }
+    if (d && typeof d === 'object' && d.game === MARK.game && d.kind === MOVE_KIND) d = fromMove(d);
     if (!d || typeof d !== 'object' || d.game !== MARK.game || (d.kind !== MARK.kind && d.kind !== OLD_KIND)) {
       throw new Error('that is not a Textscape saves file');
     }
@@ -169,6 +183,88 @@ G.SaveFile = (function () {
     return msg;
   }
   return { NAME, build, apply, describe, text: () => JSON.stringify(build(), null, 2) };
+})();
+
+// ---------- saves brought from the old address (version 1.8) ----------
+// The game moved from mladiburneraccount.github.io/textscape/ to textscape-game.github.io. Saves
+// belong to one address, so a small page left at the old one reads them there and forwards here
+// with them in the address: #move=<tag>.<base64url>, tag 'r' = deflate-raw JSON, 'j' = plain JSON
+// (a G.SaveFile 'move' kind). It counts only when the page came from CFG.OLD_SITE (the forwarding
+// page sends its origin as the referrer): a link from any other site, or typed or pasted in with no
+// referrer, is ignored. The title screen asks before anything comes in (scene 'move' in ui.js), and
+// the same saves are never asked about twice.
+G.Move = (function () {
+  const MAX = 4000000;              // characters after #move= (more is not a real move)
+  let state = 'none';               // none | busy (decoding) | ready (to ask) | done
+  let data = null, hash = '';
+  const oldSite = () => G.devParam('oldsite') || G.CFG.OLD_SITE;   // (?oldsite= only on local test pages)
+  function fromOld(ref) {
+    try { return !!ref && new URL(ref).origin === oldSite(); } catch (e) { return false; }
+  }
+  function hashOf(s) {
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return (h >>> 0).toString(36) + '.' + s.length.toString(36);
+  }
+  const seenList = () => { const l = G.Store.get('moveSeen', []); return Array.isArray(l) ? l : []; };
+  async function decode(s) {
+    const m = /^([rj])\.([A-Za-z0-9_-]+)$/.exec(s);
+    if (!m) throw new Error('not saves');
+    const b64 = m[2].replace(/-/g, '+').replace(/_/g, '/');
+    const bin = atob(b64 + '='.repeat((4 - b64.length % 4) % 4));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const text = m[1] === 'r'
+      ? await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text()
+      : new TextDecoder().decode(bytes);
+    const d = JSON.parse(text);
+    if (!d || d.game !== 'textscape' || d.kind !== 'move' || !d.store || typeof d.store !== 'object') throw new Error('not saves');
+    return d;
+  }
+  function dropHash() {
+    try { if (/^#move=/.test(location.hash)) history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* ignore */ }
+  }
+  // What the saves hold, as lines for the question (empty: nothing worth asking about).
+  function summary(d) {
+    const s = ((d || data) && (d || data).store) || {};
+    const out = [];
+    if (s.settings || s.binds || s.net) out.push('your options, keys and name');
+    const np = s.progress && typeof s.progress === 'object' ? Object.keys(s.progress).length : 0;
+    if (np) out.push('progress in ' + np + (np === 1 ? ' level' : ' levels'));
+    const nl = Array.isArray(s.custom) ? s.custom.length : 0;
+    if (nl) out.push(nl + (nl === 1 ? ' level' : ' levels') + ' you made');
+    return out;
+  }
+  function remember() {
+    const l = seenList().filter(h => h !== hash);
+    l.push(hash);
+    G.Store.set('moveSeen', l.slice(-20));
+  }
+  // At boot: look at the address. ref: the referrer (tests pass one).
+  function start(ref) {
+    const h = String(location.hash || '');
+    if (!h.startsWith('#move=')) return;
+    const s = h.slice(6);
+    if (!fromOld(ref === undefined ? document.referrer : ref) || s.length > MAX) { dropHash(); return; }
+    hash = hashOf(s);
+    if (seenList().includes(hash)) { dropHash(); return; }   // asked about these already
+    state = 'busy';
+    decode(s).then((d) => {
+      if (summary(d).length) { data = d; state = 'ready'; } else { state = 'done'; remember(); dropHash(); }
+    }, () => { state = 'none'; dropHash(); });
+  }
+  // The player's answer. Yes: the saves come in (returns what came in, for G.SaveFile.describe).
+  function answer(yes) {
+    const d = data;
+    data = null; state = 'done';
+    remember(); dropHash();
+    return yes && d ? G.SaveFile.apply(JSON.stringify(d)) : null;
+  }
+  return {
+    start, answer, summary, fromOld, decode,
+    get busy() { return state === 'busy'; },
+    get ready() { return state === 'ready'; },
+  };
 })();
 
 // Per-level progress: { [levelKey]: { best, collected: [ids], cleared } }
