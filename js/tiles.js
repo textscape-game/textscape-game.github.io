@@ -1,7 +1,8 @@
 'use strict';
-// Tile legend: the characters a level map may contain, with their color on screen and their
-// name in the editor's palette (at most 10 letters). What each one does lives in the code that
-// handles it: walls and crumble blocks in G.Physics, spikes in the player, objects in G.Objects.
+// Tile legend: the characters a level map may contain, with their color on screen, their name in
+// the editor (at most 12 letters) and, if it differs from the map character, the glyph drawn.
+// What each one does lives in the code that handles it: walls and crumble blocks in G.Physics,
+// spikes and death squares in the player, objects (crystal, spring, collectible, checkpoint) in G.Objects.
 (function () {
   const K = G.CFG.COLORS;
   G.TILES = {
@@ -17,10 +18,20 @@
     'T': { name: 'spring', color: K.spring },
     '*': { name: 'collect', color: K.collectible },
     '@': { name: 'spawn', color: K.player },
+    'F': { name: 'checkpoint', color: K.checkpoint },               // a flag: respawn here (this room)
+    'X': { name: 'death square', color: K.spike, glyph: '#' },      // kills from every side
   };
 
-  // Editor palette order. Number keys 1..9,0 pick the entries after the eraser.
-  G.PALETTE = [' ', '#', '@', '^', 'v', '<', '>', '-', '%', '+', 'T', '*'];
+  // The editor's tile groups: a number key opens a group, a second number picks a tile in it
+  // (3 then 5 = death square). The palette row shows them in this order.
+  G.TILE_GROUPS = [
+    { name: 'ground', tiles: ['#', '-', '%'] },
+    { name: 'player', tiles: ['@', 'F'] },
+    { name: 'hazards', tiles: ['^', 'v', '<', '>', 'X'] },
+    { name: 'objects', tiles: ['+', 'T', '*'] },
+  ];
+  // every brush: the eraser, then the groups' tiles
+  G.PALETTE = [' '].concat(...G.TILE_GROUPS.map(g => g.tiles));
 
   G.isLegend = (ch) => Object.prototype.hasOwnProperty.call(G.TILES, ch);
 

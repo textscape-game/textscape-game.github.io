@@ -8,14 +8,27 @@ G.Play = (function () {
   function makeWorld() {
     const w = {
       room: null, player: null, fx: null, settings: G.Settings,
-      freeze(t) { S.freezeT = Math.max(S.freezeT, t); },
-      shake(amt, dur) { S.shake.amt = Math.max(S.shake.amt, amt); S.shake.t = Math.max(S.shake.t, dur || 0.15); },
+      // Options > Screen shake also covers the freeze frames (dash start, crystal). With it off the
+      // game doesn't stop, but the run timer still counts that moment, so times stay comparable.
+      freeze(t) {
+        if (!G.Settings.screenShake) { if (!S.done) S.run.time += t; return; }
+        S.freezeT = Math.max(S.freezeT, t);
+      },
+      shake(amt, dur) {
+        if (!G.Settings.screenShake) return;   // Options > Screen shake (dashes, deaths, springs)
+        S.shake.amt = Math.max(S.shake.amt, amt); S.shake.t = Math.max(S.shake.t, dur || 0.15);
+      },
       onDeath(p) {
         S.run.deaths++;
         S.deathT = P.DEATH_TIME;
         const y = Math.min(p.y + p.h / 2, S.room.ph - 4);
         S.fx.death(p.x + p.w / 2, y, p.color(w));
         w.shake(3, 0.25);
+      },
+      // a checkpoint flag was touched: respawn there while in this room
+      checkpoint(o) {
+        S.checkpoint = { ri: S.roomIndex, cx: o.cx, cy: o.cy };
+        for (const q of S.room.objects) if (q.type === 'checkpoint') q.on = q === o;
       },
       secure(id) {
         S.run.secured.add(id);
@@ -45,6 +58,7 @@ G.Play = (function () {
     S.world = makeWorld();
     S.world.fx = S.fx;
     S.freezeT = 0; S.shake = { t: 0, amt: 0 }; S.trans = null; S.deathT = 0; S.done = false;
+    S.checkpoint = null;
     loadRoom(S.spawnRoom);
     showCard();
   }
@@ -65,8 +79,11 @@ G.Play = (function () {
 
   function loadRoom(i) {
     S.roomIndex = i;
+    if (S.checkpoint && S.checkpoint.ri !== i) S.checkpoint = null;   // it only lasts while you're in its room
     const room = G.Level.build(S.level.rooms[i], { roomIndex: i, taken: S.run.secured, ghost: S.ghost });
-    const sp = (S.spawnAt && i === S.spawnRoom) ? S.spawnAt : room.spawn;
+    const cp = S.checkpoint;
+    if (cp) for (const o of room.objects) if (o.type === 'checkpoint' && o.cx === cp.cx && o.cy === cp.cy) o.on = true;
+    const sp = cp || ((S.spawnAt && i === S.spawnRoom) ? S.spawnAt : room.spawn);
     const pos = G.Level.spawnPos(room, sp.cx, sp.cy);
     const p = new G.Player(pos.x, pos.y);
     S.world.settings = G.Settings;

@@ -81,6 +81,10 @@ G.Level = (function () {
             room.objects.push(G.Objects.spring(x, y));
             ch = ' ';
             break;
+          case 'F':
+            room.objects.push(G.Objects.checkpoint(x, y));
+            ch = ' ';
+            break;
           case '*': {
             const id = (opts.roomIndex | 0) + ':' + x + ':' + y;
             if (!(opts.taken && opts.taken.has(id))) {

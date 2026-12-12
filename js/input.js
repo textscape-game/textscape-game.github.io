@@ -154,8 +154,11 @@ G.Input = (function () {
     return code.slice(0, 8);
   }
 
+  // Is this physical key held right now? (the editor: Space + drag moves the view)
+  const isDown = (code) => heldCodes.has(code);
+
   return {
-    step, state, clear, expand, setBinds, captureNext, cancelCapture, startText, stopText, keyName,
+    step, state, clear, expand, setBinds, captureNext, cancelCapture, startText, stopText, keyName, isDown,
     get capturing() { return !!capture; },
     get typing() { return !!textFn; },
   };

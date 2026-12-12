@@ -52,6 +52,7 @@ G.cleanSettings = function (raw, base) {
   }
   if (typeof r.speed === 'number' && isFinite(r.speed)) out.speed = G.clamp(Math.round(r.speed * 10) / 10, 0.5, 1);
   if ([0, 1, 2].includes(r.airDashes)) out.airDashes = r.airDashes;
+  if (G.FONTS.includes(r.font)) out.font = r.font;
   for (const k of ['color', 'dashColor']) out[k] = G.hexColor(r[k]) || base[k];
   return out;
 };

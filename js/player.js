@@ -2,6 +2,7 @@
 // The player: a small state machine (normal, climb, dash, dead) with pixel-step collision.
 // update(dt, input, world) where input = { held: {...}, hit: {...} } and world provides
 // room, fx (particles), settings, freeze(t), shake(amount, time), onDeath(player).
+// (Objects also use world.secure(id) and world.checkpoint(object).)
 (function () {
   const C = G.CFG.CELL;
   const P = G.CFG.P;
@@ -462,8 +463,9 @@
         for (let cx = x0; cx <= x1; cx++) {
           const t = G.Level.tile(room, cx, cy);
           let hx = cx * C, hy = cy * C, hw = C, hh = C, kill;
-          // spikes only hurt when you move into their points
-          if (t === '^') { hy += half; hh = half; kill = this.vy >= 0; }
+          // spikes only hurt when you move into their points; a death square (X) from any side
+          if (t === 'X') kill = true;
+          else if (t === '^') { hy += half; hh = half; kill = this.vy >= 0; }
           else if (t === 'v') { hh = half; kill = this.vy <= 0; }
           else if (t === '<') { hx += half; hw = half; kill = this.vx >= 0; }
           else if (t === '>') { hw = half; kill = this.vx <= 0; }

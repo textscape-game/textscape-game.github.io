@@ -22,7 +22,7 @@ G.SelfTest = (function () {
     const w = {
       room, fx: new G.Particles(), dead: false, player: null, freezeT: 0,
       settings: Object.assign({}, G.DEFAULT_SETTINGS, settings || {}),
-      freeze(t) { w.freezeT = Math.max(w.freezeT, t); }, shake() {}, onDeath() { w.dead = true; }, secure() {},
+      freeze(t) { w.freezeT = Math.max(w.freezeT, t); }, shake() {}, onDeath() { w.dead = true; }, secure() {}, checkpoint() {},
     };
     return w;
   }
@@ -244,6 +244,20 @@ G.SelfTest = (function () {
       p2.vy = -200; // standing inside the spike cell, but moving up and out
       sim(w2, p2, 1, () => ({}));
       return { pass: w1.dead && !w2.dead, info: 'in: ' + (w1.dead ? 'dead' : 'alive') + ', out: ' + (w2.dead ? 'dead' : 'alive') };
+    });
+
+    T('death square kills from every side', () => {
+      const deathAt = (cx, cy) => (x, y) => (x === cx && y === cy ? 'X' : null);
+      const w1 = mkWorld(boxRoom(56, 22, 20, deathAt(20, 19))); const p1 = mkPlayer(w1, 16, 19);
+      sim(w1, p1, 60, () => ({ right: true }), () => !w1.dead);            // walking into its side
+      const w2 = mkWorld(boxRoom(56, 22, 20, deathAt(20, 19))); const p2 = mkPlayer(w2, 20, 15);
+      sim(w2, p2, 60, () => ({}), () => !w2.dead);                         // falling onto it
+      const w3 = mkWorld(boxRoom(56, 22, 20, deathAt(20, 16))); const p3 = mkPlayer(w3, 20, 19);
+      sim(w3, p3, 60, f => ({ jump: f < 20 }), () => !w3.dead);            // jumping up into it
+      const w4 = mkWorld(boxRoom(56, 22, 20, deathAt(21, 19))); const p4 = mkPlayer(w4, 20, 19);
+      sim(w4, p4, 30, () => ({}));                                         // standing right next to it
+      const st = [w1, w2, w3, w4].map(w => (w.dead ? 'dead' : 'alive'));
+      return { pass: w1.dead && w2.dead && w3.dead && !w4.dead, info: 'side, above, below, next to: ' + st.join(', ') };
     });
 
     T('crystal refills dash', () => {

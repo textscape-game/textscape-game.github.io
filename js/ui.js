@@ -337,13 +337,15 @@
       });
       this.menu = new Menu([
         { label: 'Controls (change keys)', action: () => G.Game.setScene('controls', { back: this.back }) },
-        { header: true, label: 'character' },
+        { header: true, label: 'display' },
         colorItem('Color', 'color'),
         colorItem('Color after a dash', 'dashColor'),
-        { header: true, label: 'display' },
+        // (the whole screen redraws in the new font at once: G.Render notices the change)
+        { label: 'Font', note: "The block font isn't hitbox-accurate.", value: () => S().font, change: (d) => { const f = G.FONTS; S().font = f[(f.indexOf(S().font) + d + f.length) % f.length]; save(); } },
         toggle('Show timer', 'showTimer'),
         toggle('Show control hints', 'showHints'),
         toggle('Show exit arrows', 'showExits'),
+        toggle('Screen shake', 'screenShake'),
         { header: true, label: 'assist (runs using these are marked)' },
         { label: 'Game speed', value: () => Math.round(S().speed * 100) + '%', change: (d) => { S().speed = G.clamp(Math.round((S().speed + d * 0.1) * 10) / 10, 0.5, 1); save(); } },
         toggle('Infinite stamina', 'infStamina'),
@@ -388,10 +390,15 @@
     },
     draw() {
       if (this.back === 'pause') { G.Play.draw(); R().box(8, 0, COLS - 16, ROWS); }
-      R().textCenter(1, 'OPTIONS & ASSIST', K.accent);
-      this.menu.draw(3, 34);
-      const cf = G.Binds.conflicts(), row = ROWS - 2;
+      // the title is a caption on the top row (over the box's border when opened from pause),
+      // so the 20 rows fit between it and the message line
+      const title = ' OPTIONS & ASSIST ';
+      R().fillCells(Math.floor((COLS - title.length) / 2), 0, title.length, 1, K.bg);
+      R().textCenter(0, title, K.accent);
+      this.menu.draw(2, 34);
+      const cf = G.Binds.conflicts(), row = ROWS - 2, it = this.menu.items[this.menu.sel];
       if (this.msg) R().textCenter(row, this.msg.slice(0, COLS - 2), K.warn);
+      else if (it && it.note) R().textCenter(row, it.note, K.warn);   // e.g. the Font row's note
       else if (cf.list.length || cf.unbound.length) R().textCenter(row, '! key conflict: see Controls', K.warn);
       else R().textCenter(row, 'left/right change   Esc back', K.textDim);
     },

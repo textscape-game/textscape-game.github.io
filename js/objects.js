@@ -197,5 +197,27 @@ G.Objects = (function () {
     };
   }
 
-  return { crystal, spring, crumble, collectible };
+  // Checkpoint flag (F): touching it makes it the room's respawn point until you leave the room.
+  // The flag lights up and waves; the one touched last wins.
+  function checkpoint(cx, cy) {
+    return {
+      type: 'checkpoint', cx, cy, x: cx * C, y: cy * C, on: false, t: Math.random() * 5, pop: 0,
+      update(dt, world) {
+        this.t += dt;
+        if (this.pop > 0) this.pop = Math.max(0, this.pop - dt);
+        const p = world.player;
+        if (this.on || !alive(p) || !overlap(p.x, p.y, p.w, p.h, this.x, this.y, C, C)) return;
+        world.checkpoint(this);
+        this.pop = 0.25;
+        world.fx.burst(this.x + C / 2, this.y + C / 2, K.checkpoint, ['*', '+', '.'], 12, 75);
+      },
+      render(v) {
+        const s = 1 + this.pop * 1.2;                                  // a little swell when touched
+        const wave = this.on ? Math.sin(this.t * 3.5) * 0.08 : 0;       // a lit flag waves
+        v.cell(this.x, this.y, 'F', this.on ? K.checkpoint : K.checkpointOff, 1, s, s, wave);
+      },
+    };
+  }
+
+  return { crystal, spring, crumble, collectible, checkpoint };
 })();

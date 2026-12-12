@@ -1,11 +1,14 @@
 'use strict';
 // Everything on screen is a text character drawn on one canvas. Characters are pre-drawn
 // into a cache (one small canvas per character + color) and stamped with drawImage.
+// Two fonts (Options > Font): 'plain', the system's monospace font, and 'block', the pixel
+// letters with a 3D side from js/font.js.
 G.Render = (function () {
   const CFG = G.CFG, C = CFG.CELL, K = CFG.COLORS;
   const COLS = CFG.VIEW_COLS, ROWS = CFG.SCREEN_ROWS, VTOP = CFG.VIEW_TOP;
   let canvas, ctx, dpr = 1, cw = 8, ch = 14, fontPx = 12;
   const cache = new Map();
+  let font = 'plain';   // the font the cache was drawn with
 
   function init(c) {
     canvas = c;
@@ -30,19 +33,24 @@ G.Render = (function () {
     cache.clear();
   }
 
-  function glyph(chr, color) {
-    const key = chr + '\u0001' + color;
+  // One character in one color, cw x ch pixels (times scale: the editor's zoom).
+  function glyph(chr, color, scale) {
+    const s = scale || 1;
+    const key = chr + '\u0001' + color + (s === 1 ? '' : '\u0001' + s);
     let g = cache.get(key);
     if (!g) {
       if (cache.size > 4000) cache.clear();
+      const w = Math.max(1, Math.round(cw * s)), h = Math.max(1, Math.round(ch * s));
       g = document.createElement('canvas');
-      g.width = cw; g.height = ch;
+      g.width = w; g.height = h;
       const gx = g.getContext('2d');
-      gx.font = 'bold ' + fontPx.toFixed(2) + 'px ' + CFG.FONT;
-      gx.textAlign = 'center';
-      gx.textBaseline = 'middle';
-      gx.fillStyle = color;
-      gx.fillText(chr, cw / 2, ch / 2 + ch * 0.03);
+      if (!(font === 'block' && G.BlockFont && G.BlockFont.draw(gx, chr, color, w, h))) {
+        gx.font = 'bold ' + (fontPx * s).toFixed(2) + 'px ' + CFG.FONT;
+        gx.textAlign = 'center';
+        gx.textBaseline = 'middle';
+        gx.fillStyle = color;
+        gx.fillText(chr, w / 2, h / 2 + h * 0.03);
+      }
       cache.set(key, g);
     }
     return g;
@@ -71,7 +79,18 @@ G.Render = (function () {
     if (alpha != null && alpha < 1) ctx.globalAlpha = 1;
   }
 
+  // a scaled character with its top-left at device pixel (px, py) (the editor's zoomed view)
+  function glyphAt(chr, color, px, py, scale, alpha) {
+    if (chr === ' ' || alpha <= 0) return;
+    if (alpha != null && alpha < 1) ctx.globalAlpha = alpha;
+    ctx.drawImage(glyph(chr, color, scale), Math.round(px), Math.round(py));
+    if (alpha != null && alpha < 1) ctx.globalAlpha = 1;
+  }
+
   function clear() {
+    // a new font (Options, or an imported settings file): draw every character again
+    const f = G.Settings && G.Settings.font === 'block' ? 'block' : 'plain';
+    if (f !== font) { font = f; cache.clear(); }
     ctx.fillStyle = K.bg;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
   }
@@ -125,7 +144,7 @@ G.Render = (function () {
       return [r < 0.22 ? ':' : r < 0.5 ? '.' : ' ', K.wallInner];
     }
     const d = t !== ' ' && G.TILES[t];
-    return d ? [t, d.color] : null;
+    return d ? [d.glyph || t, d.color] : null;
   }
 
   // visible cell range for the current view
@@ -237,20 +256,70 @@ G.Render = (function () {
     ctx.restore();
   }
 
-  // Editor: raw map grid (array of char arrays), camera in whole cells.
-  function drawEditorGrid(grid, camCX, camCY) {
+  // ---------- level editor ----------
+  // The editor's view: map cell (cx, cy) is drawn zoom times the normal size; camX/camY is the
+  // map cell (fractions allowed) at the view's top-left. The view is rows VTOP..VTOP+VIEW_ROWS.
+  function editorCellPx(cx, cy, camX, camY, zoom) {
+    return [(cx - camX) * cw * zoom, VTOP * ch + (cy - camY) * ch * zoom];
+  }
+  // Below this zoom letters can't be read: the map is drawn as colored blocks instead.
+  const BLOCK_MAP_BELOW = 0.5;
+  let mapCache = { grid: null, ver: -1, canvas: null };
+  // the whole room at one pixel per cell, in its tiles' colors (redrawn only when ver changes)
+  function blockMap(grid, ver) {
+    if (mapCache.grid === grid && mapCache.ver === ver) return mapCache.canvas;
     const h = grid.length, w = h ? grid[0].length : 0;
-    clipView();
-    setView(camCX * C, camCY * C, 0, 0);
-    const [x0, x1, y0, y1] = visibleRange(w, h);
-    for (let cy = y0; cy <= y1; cy++) {
-      for (let cx = x0; cx <= x1; cx++) {
-        const t = grid[cy][cx];
-        if (t === ' ') { cell(cx * C, cy * C, '.', K.editorDot); continue; }
-        const look = tileLook(grid, w, h, cx, cy, t);
-        if (look) cell(cx * C, cy * C, look[0], look[1]);
+    const c = mapCache.canvas || document.createElement('canvas');
+    c.width = Math.max(1, w); c.height = Math.max(1, h);
+    const g = c.getContext('2d');
+    const img = g.createImageData(c.width, c.height), d = img.data;
+    const rgb = {};
+    const toRgb = (hex) => rgb[hex] || (rgb[hex] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)));
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const t = grid[y][x];
+        let col = K.bg;
+        if (t === '#') col = tileLook(grid, w, h, x, y, t)[0] === '#' ? K.wall : K.wallInner;
+        else if (t !== ' ' && G.TILES[t]) col = G.TILES[t].color;
+        const [r, gg, b] = toRgb(col), i = (y * w + x) * 4;
+        d[i] = r; d[i + 1] = gg; d[i + 2] = b; d[i + 3] = 255;
       }
     }
+    g.putImageData(img, 0, 0);
+    mapCache = { grid, ver, canvas: c };
+    return c;
+  }
+  function drawEditorGrid(grid, camX, camY, zoom, ver) {
+    const h = grid.length, w = h ? grid[0].length : 0;
+    const z = zoom || 1, zw = cw * z, zh = ch * z;
+    clipView();
+    // outside the room: darker, with an outline around the room
+    ctx.fillStyle = K.editorOutside;
+    ctx.fillRect(0, VTOP * ch, canvas.width, CFG.VIEW_ROWS * ch);
+    const [ox, oy] = editorCellPx(0, 0, camX, camY, z);
+    ctx.fillStyle = K.bg;
+    ctx.fillRect(Math.round(ox), Math.round(oy), Math.round(w * zw), Math.round(h * zh));
+    if (z < BLOCK_MAP_BELOW) {
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(blockMap(grid, ver), Math.round(ox), Math.round(oy), Math.round(w * zw), Math.round(h * zh));
+      ctx.imageSmoothingEnabled = true;
+    } else {
+      const x0 = Math.max(0, Math.floor(camX)), x1 = Math.min(w - 1, Math.floor(camX + COLS / z));
+      const y0 = Math.max(0, Math.floor(camY)), y1 = Math.min(h - 1, Math.floor(camY + CFG.VIEW_ROWS / z));
+      const nudges = G.GLYPH_NUDGE;
+      for (let cy = y0; cy <= y1; cy++) {
+        for (let cx = x0; cx <= x1; cx++) {
+          const t = grid[cy][cx];
+          const look = t === ' ' ? ['.', K.editorDot] : tileLook(grid, w, h, cx, cy, t);
+          if (!look) continue;
+          const n = nudges[look[0]];
+          glyphAt(look[0], look[1], ox + cx * zw + (n ? n[0] * zw : 0), oy + cy * zh + (n ? n[1] * zh : 0), z);
+        }
+      }
+    }
+    ctx.strokeStyle = K.editorEdge;
+    ctx.lineWidth = Math.max(1, Math.round(dpr));
+    ctx.strokeRect(Math.round(ox) - 0.5, Math.round(oy) - 0.5, Math.round(w * zw) + 1, Math.round(h * zh) + 1);
     ctx.restore();
   }
 
@@ -282,16 +351,19 @@ G.Render = (function () {
 
   // Convert a mouse event to screen grid cell.
   function eventCell(e) {
+    const p = eventPos(e);
+    return { col: Math.floor(p.col), row: Math.floor(p.row) };
+  }
+  // The same, with fractions (where inside the cell), for the editor's zoomed view.
+  function eventPos(e) {
     const r = canvas.getBoundingClientRect();
-    return {
-      col: Math.floor((e.clientX - r.left) / r.width * COLS),
-      row: Math.floor((e.clientY - r.top) / r.height * ROWS),
-    };
+    return { col: (e.clientX - r.left) / r.width * COLS, row: (e.clientY - r.top) / r.height * ROWS };
   }
 
   return {
-    init, resize, clear, glyphPx, text, textCenter, textRight, fillCells, box,
-    setView, cell, drawWorld, drawEditorGrid, drawWipe, debugRect, eventCell, tileLook,
+    init, resize, clear, glyphPx, glyphAt, text, textCenter, textRight, fillCells, box,
+    setView, cell, drawWorld, drawEditorGrid, editorCellPx, BLOCK_MAP_BELOW, clipView, drawWipe, debugRect,
+    eventCell, eventPos, tileLook,
     get canvas() { return canvas; }, get ctx() { return ctx; },
     get cw() { return cw; }, get ch() { return ch; },
     ux, uy,

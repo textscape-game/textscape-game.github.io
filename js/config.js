@@ -93,6 +93,8 @@ G.CFG = {
     collectible: '#ffcc33',
     collectibleGhost: '#7a6a35',
     exit: '#63d3c8',
+    checkpoint: '#7dffb0',     // a checkpoint flag once touched (and in the editor)
+    checkpointOff: '#5b7480',  // ...before
     player: '#5ff1ff',
     playerNoDash: '#8a6cc9',
     playerTwoDash: '#ff7bd5',
@@ -108,6 +110,9 @@ G.CFG = {
     wipe: ['#1e2d4a', '#2a3a60', '#33295a', '#1d4040', '#2a2f45'],
     editorDot: '#1c212c',
     editorHover: 'rgba(255,255,255,0.08)',
+    editorOutside: '#06070a',   // around the room when the editor is zoomed out
+    editorEdge: '#2c3342',      // the room's outline in the editor
+    paletteSel: '#24404a',      // behind the editor's chosen brush
   },
 
   // Default key bindings (KeyboardEvent.code values), changeable in Options > Controls.
@@ -143,6 +148,8 @@ G.DEFAULT_SETTINGS = {
   showTimer: true,
   showHints: true,
   showExits: true,    // faint arrows at the room's exits
+  screenShake: true,  // the screen shakes on dashes, deaths and springs
+  font: 'plain',      // 'plain' (the system's monospace font) or 'block' (js/font.js: pixel letters with a 3D edge)
   speed: 1,           // game speed assist: 0.5 .. 1
   infStamina: false,
   airDashes: 1,       // 1, 2, or 0 = infinite
@@ -150,6 +157,7 @@ G.DEFAULT_SETTINGS = {
   color: G.CFG.COLORS.player,           // the @ (also how other players see you online)
   dashColor: G.CFG.COLORS.playerNoDash, // the @ once its dash is used up
 };
+G.FONTS = ['plain', 'block'];   // Options > Font
 
 G.clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 G.approach = (v, t, d) => (v < t ? Math.min(v + d, t) : Math.max(v - d, t));
