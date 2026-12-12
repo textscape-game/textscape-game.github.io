@@ -20,9 +20,9 @@ G.SelfTest = (function () {
   }
   function mkWorld(room, settings) {
     const w = {
-      room, fx: new G.Particles(), dead: false, player: null, freezeT: 0,
+      room, fx: new G.Particles(), dead: false, player: null,
       settings: Object.assign({}, G.DEFAULT_SETTINGS, settings || {}),
-      freeze(t) { w.freezeT = Math.max(w.freezeT, t); }, shake() {}, onDeath() { w.dead = true; }, secure() {}, checkpoint() {},
+      shake() {}, onDeath() { w.dead = true; }, secure() {}, checkpoint() {},
     };
     return w;
   }
@@ -32,8 +32,7 @@ G.SelfTest = (function () {
     world.player = p;
     return p;
   }
-  // script(frame, player) returns the held keys for that frame. Freeze frames work like in
-  // the game: nothing moves, but presses are still buffered.
+  // script(frame, player) returns the held keys for that frame.
   function sim(world, p, frames, script, each) {
     let prev = {};
     for (let f = 0; f < frames; f++) {
@@ -41,13 +40,8 @@ G.SelfTest = (function () {
       const inp = { held: {}, hit: {} };
       for (const k of KEYS) { inp.held[k] = !!held[k]; inp.hit[k] = !!held[k] && !prev[k]; }
       prev = inp.held;
-      if (world.freezeT > 0) {
-        world.freezeT -= DT;
-        p.bufferInput(inp);
-      } else {
-        p.update(DT, inp, world);
-        for (const o of world.room.objects) o.update(DT, world);
-      }
+      p.update(DT, inp, world);
+      for (const o of world.room.objects) o.update(DT, world);
       if (each && each(f, p) === false) break;
     }
   }
@@ -189,7 +183,7 @@ G.SelfTest = (function () {
     });
 
     T('re-dash after crystal is kept', () => {
-      // dash right into a crystal, press dash again right away (during freeze/cooldown):
+      // dash right into a crystal, press dash again right away (during the dash's cooldown):
       // the second dash must still happen
       const w = mkWorld(boxRoom(80, 30, 28, (x, y) => (x === 24 && y === 10 ? '+' : null)));
       const p = mkPlayer(w, 20, 10);

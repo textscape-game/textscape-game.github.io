@@ -139,7 +139,9 @@ G.P2P = (function () {
   // ---------- one game: hosting it, or connected to its host ----------
   function open(what) {
     const L = { readyState: 0, onopen: null, onmessage: null, onclose: null, phase: '', unreachable: false, hostLeft: false };
-    const PREFIX = 'textscape-v' + G.Net.protocol + '-';   // the matchmaker is shared with other apps
+    // our names on the matchmaker (it's shared with other apps): 'textscape-v2-' on the website,
+    // 'textscape-local-v2-' on local copies, so the two never find each other (net.js p2pPrefix)
+    const PREFIX = G.Net.p2pPrefix();
     const token = rand(16, LOWER);
     const timers = new Set();
     let over = false, sig = null;

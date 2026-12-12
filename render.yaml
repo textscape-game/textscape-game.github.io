@@ -12,3 +12,8 @@ services:
     envVars:
       - key: SITE_URL
         value: https://mladiburneraccount.github.io/textscape/
+      # Only the game's website may connect (browsers send the page's origin and pages can't fake it),
+      # so a copy opened from a file or put online elsewhere, maybe edited, can't join its games.
+      # Must match OFFICIAL_SITE in js/config.js (an origin has no path).
+      - key: ORIGINS
+        value: https://mladiburneraccount.github.io

@@ -14,7 +14,7 @@
     '>': { name: 'spike rt', color: K.spike },
     '-': { name: 'platform', color: K.platform },
     '%': { name: 'crumble', color: K.crumble },
-    '+': { name: 'crystal', color: K.crystal },
+    '+': { name: 'crystal', get color() { return K.crystal; } },   // the player's secondary color
     'T': { name: 'spring', color: K.spring },
     '*': { name: 'collect', color: K.collectible },
     '@': { name: 'spawn', get color() { return K.accent; } },     // the player's primary color

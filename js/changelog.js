@@ -12,6 +12,20 @@
 // Letters like c with a caron show as plain c (the game draws ASCII only).
 G.CHANGELOG = [
   {
+    version: '1.7',
+    date: '2026-12-12',
+    title: '',
+    changes: [
+      'removed the pause when taking a dash crystal',
+      'crystals now use the secondary color',
+      'options are now sorted into groups',
+      'added a dash/grab counter',
+      'the controls bar shows the keys you use and can be turned off',
+      'other players show their after-dash color in multiplayer',
+      'local copies can only play multiplayer with other local copies',
+    ],
+  },
+  {
     version: '1.6',
     date: '2026-12-12',
     title: '',

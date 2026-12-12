@@ -139,6 +139,77 @@
   }
   G.Menu = Menu;
 
+  // A menu whose rows can be groups that open and close (Options). tree: rows, where a group is
+  // { group: 'Name', note, items: [rows] }. open: a Set of the open groups' names (the caller keeps
+  // it, so groups stay open the next time). On a group, Enter or right opens it, Enter or left
+  // closes it. A row's dim may be a function. Shows `rows` lines at a time, scrolling to keep the
+  // chosen row in view.
+  class GroupMenu extends Menu {
+    constructor(tree, open) {
+      super([]);
+      this.tree = tree; this.open = open; this.scroll = 0;
+      for (const g of tree) {
+        if (!g.group) continue;
+        if (g.label == null) g.label = g.group;
+        for (const it of g.items) it.inGroup = g;
+      }
+      this.rebuild();
+    }
+    rebuild() {
+      const cur = this.items[this.sel];
+      this.items = [];
+      for (const it of this.tree) {
+        this.items.push(it);
+        if (it.group && this.open.has(it.group)) this.items.push(...it.items);
+      }
+      this.sel = Math.max(0, this.items.indexOf(cur));
+    }
+    setOpen(g, on) {
+      if (on) this.open.add(g.group); else this.open.delete(g.group);
+      this.rebuild();
+    }
+    update() {
+      const inp = I(), it = this.items[this.sel];
+      if (it && it.group && !inp.rep.mUp && !inp.rep.mDown) {
+        const isOpen = this.open.has(it.group);
+        if (inp.rep.mRight || (inp.hit.confirm && !isOpen)) this.setOpen(it, true);
+        else if (inp.rep.mLeft || (inp.hit.confirm && isOpen)) this.setOpen(it, false);
+        return;
+      }
+      super.update();
+    }
+    // rows from screen row `row`, `rows` of them; group names at col, their rows 2 further in,
+    // values at valCol
+    draw(row, rows, col, valCol) {
+      const n = this.items.length;
+      if (this.sel < this.scroll) this.scroll = this.sel;
+      if (this.sel >= this.scroll + rows) this.scroll = this.sel - rows + 1;
+      this.scroll = G.clamp(this.scroll, 0, Math.max(0, n - rows));
+      for (let i = 0; i < rows && this.scroll + i < n; i++) {
+        const it = this.items[this.scroll + i], y = row + i, sel = this.scroll + i === this.sel;
+        R().text(col - 2, y, sel ? '>' : ' ', K.accent);
+        if (it.group) {   // a group's name, in the secondary color
+          R().text(col, y, (this.open.has(it.group) ? '- ' : '+ ') + it.group, K.accent2);
+          continue;
+        }
+        const dim = typeof it.dim === 'function' ? it.dim() : it.dim;
+        const color = sel ? K.accent : (dim ? K.textDim : K.text);
+        R().text(it.inGroup ? col + 2 : col, y, it.label, color);
+        const val = it.value ? String(it.value()) : null;
+        if (val == null) continue;
+        // values changed with left/right get arrows; values edited with Enter (it.plain) don't
+        const v = it.plain ? val : '< ' + val + ' >';
+        R().text(valCol, y, v, color);
+        if (it.swatch) R().text(valCol + v.length + 2, y, '@', it.swatch());
+      }
+      // more above / below
+      const edge = valCol + 17;
+      if (this.scroll > 0) R().text(edge, row, '^', K.textDim);
+      if (this.scroll + rows < n) R().text(edge, row + rows - 1, 'v', K.textDim);
+    }
+  }
+  G.GroupMenu = GroupMenu;
+
   // ---------- big title text ----------
   const FONT5 = {
     T: ['#####', '  #  ', '  #  ', '  #  ', '  #  '],
@@ -328,14 +399,17 @@
   };
 
   // ---------- options & assist ----------
+  // Groups that open and close: Customization, Display, Assist, Saves. They stay open between visits
+  // to this screen (until the page is reloaded).
   const onOff = (v) => (v ? 'on' : 'off');
+  const openGroups = new Set();
   const options = {
     enter(arg) {
       this.back = arg.back || 'title';
       this.resetArm = false;
       const S = () => G.Settings;
       const save = () => G.saveSettings();
-      const toggle = (label, key) => ({ label, value: () => onOff(S()[key]), change: () => { S()[key] = !S()[key]; save(); } });
+      const toggle = (label, key, note) => ({ label, note, value: () => onOff(S()[key]), change: () => { S()[key] = !S()[key]; save(); } });
       // a hex color typed into the text box; empty puts the default back
       const colorItem = (label, key, note) => ({
         label, note, plain: true, value: () => S()[key], swatch: () => S()[key],
@@ -347,34 +421,45 @@
           if (G.Net) G.Net.lookChanged();
         }),
       });
-      this.menu = new Menu([
+      const spots = Object.keys(G.COUNTER_SPOTS);
+      this.menu = new GroupMenu([
         { label: 'Controls (change keys)', action: () => G.Game.setScene('controls', { back: this.back }) },
-        { header: true, label: 'display' },
-        // (the whole theme follows them at once: K.accent and K.accent2 read the settings)
-        colorItem('Primary color', 'color', 'Your @ (others see it online), menus and titles.'),
-        colorItem('Secondary color', 'dashColor', "Your @ after a dash, and the titles' second color."),
-        // (the whole screen redraws in the new font at once: G.Render notices the change)
-        { label: 'Font', note: "The block font isn't hitbox-accurate.", value: () => S().font, change: (d) => { const f = G.FONTS; S().font = f[(f.indexOf(S().font) + d + f.length) % f.length]; save(); } },
-        toggle('Show timer', 'showTimer'),
-        toggle('Show control hints', 'showHints'),
-        toggle('Show exit arrows', 'showExits'),
-        toggle('Screen shake', 'screenShake'),
-        { header: true, label: 'assist (runs using these are marked)' },
-        { label: 'Game speed', value: () => Math.round(S().speed * 100) + '%', change: (d) => { S().speed = G.clamp(Math.round((S().speed + d * 0.1) * 10) / 10, 0.5, 1); save(); } },
-        toggle('Infinite stamina', 'infStamina'),
-        { label: 'Air dashes', value: () => (S().airDashes === 0 ? 'inf' : String(S().airDashes)), change: (d) => { const o = [1, 2, 0]; S().airDashes = o[(o.indexOf(S().airDashes) + (d > 0 ? 1 : 2)) % 3]; save(); } },
-        toggle('Invincibility', 'invincible'),
-        { header: true, label: '' },
-        { label: 'Export saves', note: 'Settings, keys, progress and your levels, in one file.', action: () => this.exportSaves() },
-        { label: 'Import saves', note: 'Adds levels and progress. It never deletes any.', action: () => this.importSaves() },
+        { group: 'Customization', items: [
+          // (the whole theme follows them at once: K.accent and K.accent2 read the settings)
+          colorItem('Primary color', 'color', 'Your @ (others see it online), menus and titles.'),
+          colorItem('Secondary color', 'dashColor', "Your @ after a dash, dash crystals and the titles."),
+          // (the whole screen redraws in the new font at once: G.Render notices the change)
+          { label: 'Font', note: "The block font isn't hitbox-accurate.", value: () => S().font, change: (d) => { const f = G.FONTS; S().font = f[(f.indexOf(S().font) + d + f.length) % f.length]; save(); } },
+        ] },
+        { group: 'Display', items: [
+          toggle('Show timer', 'showTimer'),
+          toggle('Show room hints', 'showHints'),
+          toggle('Show controls bar', 'showBar', 'The bottom line in a level: the keys you play with.'),
+          toggle('Show exit arrows', 'showExits'),
+          toggle('Screen shake', 'screenShake'),
+          toggle('Dash/grab counter', 'counter', 'How many dashes and grab jumps you have left.'),
+          { label: 'Counter position', note: 'Above you: for a moment after a dash or grab jump.', dim: () => !S().counter,
+            value: () => G.COUNTER_SPOTS[S().counterAt],
+            change: (d) => { S().counterAt = spots[(spots.indexOf(S().counterAt) + d + spots.length) % spots.length]; save(); } },
+        ] },
+        { group: 'Assist', note: 'Runs using these are marked: no best time.', items: [
+          { label: 'Game speed', value: () => Math.round(S().speed * 100) + '%', change: (d) => { S().speed = G.clamp(Math.round((S().speed + d * 0.1) * 10) / 10, 0.5, 1); save(); } },
+          toggle('Infinite stamina', 'infStamina'),
+          { label: 'Air dashes', value: () => (S().airDashes === 0 ? 'inf' : String(S().airDashes)), change: (d) => { const o = [1, 2, 0]; S().airDashes = o[(o.indexOf(S().airDashes) + (d > 0 ? 1 : 2)) % 3]; save(); } },
+          toggle('Invincibility', 'invincible'),
+        ] },
+        { group: 'Saves', items: [
+          { label: 'Export saves', note: 'Settings, keys, progress and your levels, in one file.', action: () => this.exportSaves() },
+          { label: 'Import saves', note: 'Adds levels and progress. It never deletes any.', action: () => this.importSaves() },
+          { label: 'Reset progress', action: () => {
+            if (this.resetArm) { G.Progress.reset(); this.resetArm = false; this.msg = 'Progress reset.'; }
+            else { this.resetArm = true; this.msg = 'Choose again to erase best times and collectibles.'; }
+          } },
+        ] },
         // (the self-test comes back here, to Options opened from wherever this one was)
         { label: 'Run self-test', action: () => G.Game.setScene('selftest', { back: 'options', optionsBack: this.back }) },
-        { label: 'Reset progress', action: () => {
-          if (this.resetArm) { G.Progress.reset(); this.resetArm = false; this.msg = 'Progress reset.'; }
-          else { this.resetArm = true; this.msg = 'Choose again to erase best times and collectibles.'; }
-        } },
         { label: 'Back', action: () => this.leaveTo() },
-      ]);
+      ], openGroups);
       this.msg = '';
     },
     leaveTo() {
@@ -401,16 +486,17 @@
       if (this.menu.sel !== before) this.resetArm = false;
     },
     draw() {
-      if (this.back === 'pause') { G.Play.draw(); R().box(8, 0, COLS - 16, ROWS); }
-      // the title is a caption on the top row (over the box's border when opened from pause),
-      // so the 20 rows fit between it and the message line
+      if (this.back === 'pause') { G.Play.draw(); R().box(6, 0, COLS - 12, ROWS); }
+      // the title is a caption on the top row (over the box's border when opened from pause); the
+      // rows go from row 2 to 21 (scrolling when the open groups make more), then the message line
       const title = ' OPTIONS & ASSIST ';
       R().fillCells(Math.floor((COLS - title.length) / 2), 0, title.length, 1, K.bg);
       R().titleCenter(0, title);
-      this.menu.draw(2, 34);
+      this.menu.draw(2, ROWS - 4, 10, 31);
       const cf = G.Binds.conflicts(), row = ROWS - 2, it = this.menu.items[this.menu.sel];
       if (this.msg) R().textCenter(row, this.msg.slice(0, COLS - 2), K.warn);
       else if (it && it.note) R().textCenter(row, it.note, K.warn);   // e.g. the Font row's note
+      else if (it && it.group) R().textCenter(row, this.menu.open.has(it.group) ? 'Enter or left: close   Esc back' : 'Enter or right: open   Esc back', K.textDim);
       else if (cf.list.length || cf.unbound.length) R().textCenter(row, '! key conflict: see Controls', K.warn);
       else R().textCenter(row, 'left/right change   Esc back', K.textDim);
     },

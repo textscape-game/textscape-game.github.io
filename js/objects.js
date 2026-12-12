@@ -8,6 +8,7 @@ G.Objects = (function () {
   const overlap = G.Physics.overlap;   // (level.js, loaded before this file)
   const alive = (p) => p && p.state !== 'dead';
 
+  // Dash crystal: refills your dash (and stamina). Its color is the player's secondary color.
   function crystal(cx, cy) {
     return {
       type: 'crystal', cx, cy, x: cx * C, y: cy * C, active: true, timer: 0, t: Math.random() * 6,
@@ -21,8 +22,7 @@ G.Objects = (function () {
         const p = world.player;
         if (alive(p) && overlap(p.x, p.y, p.w, p.h, this.x - 2, this.y - 2, C + 4, C + 4) && p.useRefill(world)) {
           this.active = false;
-          this.timer = O.CRYSTAL_RESPAWN;
-          world.freeze(0.05);
+          this.timer = O.CRYSTAL_RESPAWN;   // (no freeze frames: the game never pauses for it)
           world.fx.burst(this.x + C / 2, this.y + C / 2, K.crystal, ['+', 'x', '.'], 10, 90);
         }
       },

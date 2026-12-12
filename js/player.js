@@ -1,7 +1,7 @@
 'use strict';
 // The player: a small state machine (normal, climb, dash, dead) with pixel-step collision.
 // update(dt, input, world) where input = { held: {...}, hit: {...} } and world provides
-// room, fx (particles), settings, freeze(t), shake(amount, time), onDeath(player).
+// room, fx (particles), settings, shake(amount, time), onDeath(player).
 // (Objects also use world.secure(id) and world.checkpoint(object).)
 (function () {
   const C = G.CFG.CELL;
@@ -29,6 +29,7 @@
       this.stamina = P.STAMINA_MAX;
       this.sx = 1; this.sy = 1;
       this.lean = 0; this.plean = 0; // forward slant while moving (look only)
+      this.countT = 0;               // look only: the counter shows above you while this runs (a dash, a grab jump)
       this.t = 0;
       this.px = x; this.py = y;     // position at the previous step, for smooth drawing
     }
@@ -45,8 +46,8 @@
     drawY(a) { return this.py + (this.exactY - this.py) * a; }
     drawLean(a) { return this.plean + (this.lean - this.plean) * a; }
 
-    // A press is kept for a short time (jump/dash buffer). Presses during freeze frames count
-    // too, and a dash pressed while the last dash is still cooling down waits for it.
+    // A press is kept for a short time (jump/dash buffer), and a dash pressed while the last
+    // dash is still cooling down waits for it.
     bufferInput(inp) {
       if (inp.hit.jump) this.jumpBuffer = P.JUMP_BUFFER;
       if (inp.hit.dash) this.dashBuffer = P.DASH_BUFFER + Math.max(0, this.dashCooldown);
@@ -80,18 +81,34 @@
       return false;
     }
 
-    color(world) {
+    // Dashes and grab jumps left (Infinity with an assist), for the counter. A grab jump needs some
+    // stamina left (it may use up more than there is), so: every CLIMB_JUMP_COST started counts.
+    dashesLeft(world) { return this.maxDashes(world) === Infinity ? Infinity : Math.max(0, this.dashes); }
+    grabJumpsLeft(world) {
+      if (world.settings.infStamina) return Infinity;
+      return this.stamina > 0 ? Math.ceil(this.stamina / P.CLIMB_JUMP_COST - 1e-9) : 0;
+    }
+
+    // The @'s color: the primary color (Options), the secondary once the dash is used up, pink with
+    // two dashes, and a red flash when stamina runs low (tired). Online, the others get baseColor
+    // and tired, and flash it themselves.
+    get tired() { return this.stamina < P.STAMINA_LOW; }
+    baseColor(world) {
       const K = G.CFG.COLORS, S = G.Settings || G.DEFAULT_SETTINGS;   // colors picked in Options
-      if (this.stamina < P.STAMINA_LOW && Math.floor(this.t * 10) % 2 === 0) return K.playerTired;
       if (this.dashes <= 0) return S.dashColor || K.playerNoDash;
       if (this.dashes >= 2 && this.maxDashes(world) !== Infinity) return K.playerTwoDash;
       return S.color || K.player;
+    }
+    color(world) {
+      if (this.tired && G.tiredFlash(this.t)) return G.CFG.COLORS.playerTired;
+      return this.baseColor(world);
     }
 
     update(dt, inp, world) {
       if (this.state === 'dead') return;
       const room = world.room;
       this.t += dt;
+      if (this.countT > 0) this.countT -= dt;
       if (this.maxDashes(world) === Infinity && this.dashes < 1) this.dashes = 1;
 
       this.jumpBuffer = Math.max(0, this.jumpBuffer - dt);
@@ -235,6 +252,7 @@
 
     climbJump(world) {
       if (!this.onGround && !world.settings.infStamina) this.stamina -= P.CLIMB_JUMP_COST;
+      this.countT = G.CFG.COUNTER_SHOW;
       this.jump(0, world);
       this.wallBoostTimer = P.CLIMB_JUMP_BOOST_TIME;
       this.wallBoostDir = -this.facing;
@@ -290,6 +308,7 @@
     startDash(aimX, aimY, world) {
       this.dashBuffer = 0;
       if (this.maxDashes(world) !== Infinity) this.dashes--;
+      this.countT = G.CFG.COUNTER_SHOW;
       this.dashCooldown = P.DASH_COOLDOWN;
       this.dashRefillCooldown = P.DASH_REFILL_COOLDOWN;
       let dx = aimX, dy = aimY;

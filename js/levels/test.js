@@ -272,7 +272,7 @@ G.TEST_LEVELS.push({
   rooms: [
     {
       name: "crystal chain",
-      hint: ["Green crystals give your dash back."],
+      hint: ["Crystals give your dash back."],
       map: [
         "########################################################",
         "#                                                      #",

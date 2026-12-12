@@ -216,17 +216,26 @@ G.Render = (function () {
     }
   }
 
-  // Other players (multiplayer): a dimmer @ with a small name tag above it.
+  // Small text (s times the size, e.g. 0.6 for name tags), centered on world x = wx, with its
+  // cell's top at world y = wy. parts: [[text, color], ...]
+  function label(wx, wy, parts, alpha, s) {
+    const step = cw * s, n = parts.reduce((k, q) => k + q[0].length, 0);
+    const [px, py] = toPx(wx, wy);
+    let x = px - n * step / 2 - cw * (1 - s) / 2;
+    for (const [t, c] of parts) for (const chr of t) { glyphPx(chr, c, x, py, alpha, s, s); x += step; }
+  }
+
+  // Other players (multiplayer): a dimmer @ with a small name tag above it. The @ has the color
+  // theirs has right now (q.look: e.g. their secondary color after a dash; red flashes when
+  // tired); the name tag keeps their primary color.
   function drawOthers(list, a) {
-    const S = 0.6, step = cw * S;
+    const tick = performance.now() / 1000;
     for (const q of list) {
       if (q.dead) continue;           // like your own @: the death burst shows instead
       const x = q.drawX(a), y = q.drawY(a);
-      cell(x + 3 - C / 2, y + 7 - C, '@', q.color, 0.8, q.sx || 1, q.sy || 1, q.lean || 0);
-      const name = q.name.slice(0, 12);
-      const [px, py] = toPx(x + 3, y - 1.5 - C);
-      const left = px - name.length * step / 2 - cw * (1 - S) / 2;
-      for (let i = 0; i < name.length; i++) glyphPx(name[i], q.color, left + i * step, py, 0.65, S, S);
+      const look = q.tired && G.tiredFlash(tick) ? K.playerTired : (q.look || q.color);
+      cell(x + 3 - C / 2, y + 7 - C, '@', look, 0.8, q.sx || 1, q.sy || 1, q.lean || 0);
+      label(x + 3, y - 1.5 - C, [[q.name.slice(0, 12), q.color]], 0.65, 0.6);
     }
   }
 
@@ -274,12 +283,12 @@ G.Render = (function () {
   }
   // Below this zoom letters can't be read: the map is drawn as colored blocks instead.
   const BLOCK_MAP_BELOW = 0.5;
-  let mapCache = { grid: null, ver: -1, canvas: null, spawn: null };
+  let mapCache = { grid: null, ver: -1, canvas: null, theme: null };
   // the whole room at one pixel per cell, in its tiles' colors (redrawn only when ver changes, or
-  // the spawn's color: it is the player's primary color)
+  // the theme: the spawn and the crystals have the player's colors)
   function blockMap(grid, ver) {
-    const spawn = G.TILES['@'].color;
-    if (mapCache.grid === grid && mapCache.ver === ver && mapCache.spawn === spawn) return mapCache.canvas;
+    const theme = G.theme();
+    if (mapCache.grid === grid && mapCache.ver === ver && mapCache.theme === theme) return mapCache.canvas;
     const h = grid.length, w = h ? grid[0].length : 0;
     const c = mapCache.canvas || document.createElement('canvas');
     c.width = Math.max(1, w); c.height = Math.max(1, h);
@@ -298,7 +307,7 @@ G.Render = (function () {
       }
     }
     g.putImageData(img, 0, 0);
-    mapCache = { grid, ver, canvas: c, spawn };
+    mapCache = { grid, ver, canvas: c, theme };
     return c;
   }
   function drawEditorGrid(grid, camX, camY, zoom, ver) {
@@ -374,7 +383,7 @@ G.Render = (function () {
   }
 
   return {
-    init, resize, clear, glyphPx, glyphAt, text, textCenter, textRight, titleCenter, fillCells, box,
+    init, resize, clear, glyphPx, glyphAt, text, textCenter, textRight, titleCenter, fillCells, box, label,
     setView, cell, drawWorld, drawEditorGrid, editorCellPx, BLOCK_MAP_BELOW, clipView, drawWipe, debugRect,
     eventCell, eventPos, tileLook,
     get canvas() { return canvas; }, get ctx() { return ctx; },

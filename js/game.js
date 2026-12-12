@@ -8,13 +8,8 @@ G.Play = (function () {
   function makeWorld() {
     const w = {
       room: null, player: null, fx: null, settings: G.Settings,
-      // Options > Screen shake also covers the freeze frames (only the crystal pickup has them now; a
-      // dash doesn't). With it off the game doesn't stop, but the run timer still counts that moment,
-      // so times stay comparable.
-      freeze(t) {
-        if (!G.Settings.screenShake) { if (!S.done) S.run.time += t; return; }
-        S.freezeT = Math.max(S.freezeT, t);
-      },
+      // (There are no freeze frames since 1.7: neither a dash nor a crystal pauses the game, so the
+      // timer runs the same with Screen shake on or off.)
       shake(amt, dur) {
         if (!G.Settings.screenShake) return;   // Options > Screen shake (dashes, deaths, springs)
         S.shake.amt = Math.max(S.shake.amt, amt); S.shake.t = Math.max(S.shake.t, dur || 0.15);
@@ -58,7 +53,7 @@ G.Play = (function () {
     if (G.Net) S.fx.rec = G.Net.recordFx;   // online: the others see your dust, dashes and deaths
     S.world = makeWorld();
     S.world.fx = S.fx;
-    S.freezeT = 0; S.shake = { t: 0, amt: 0 }; S.trans = null; S.deathT = 0; S.done = false;
+    S.shake = { t: 0, amt: 0 }; S.trans = null; S.deathT = 0; S.done = false;
     S.checkpoint = null;
     loadRoom(S.spawnRoom);
     showCard();
@@ -124,6 +119,7 @@ G.Play = (function () {
       return;
     }
     if (inp.hit.debug) S.debug = !S.debug;
+    for (const ev of inp.events) if (!ev.repeat) G.Binds.noteKey(ev.code);   // the bar shows the keys you use
     if (inp.hit.chat && G.Net && G.Net.connected) G.Net.chatPrompt();
     if (!S.done) S.run.time += dt;
     if (G.assistActive()) S.run.assisted = true;
@@ -133,12 +129,6 @@ G.Play = (function () {
       if (S.trans.type === 'wipe' && !S.trans.midDone && S.trans.t >= 0.5) { S.trans.midDone = true; S.trans.mid(); }
       if (S.trans.t >= 1) S.trans = null;
       S.fx.update(dt);
-      return;
-    }
-    // freeze frames (crystal pickup): nothing moves, but button presses still count
-    if (S.freezeT > 0) {
-      S.freezeT -= dt;
-      if (S.player.state !== 'dead') S.player.bufferInput(inp);
       return;
     }
     if (S.shake.t > 0) { S.shake.t -= dt; if (S.shake.t <= 0) S.shake.amt = 0; }
@@ -243,6 +233,7 @@ G.Play = (function () {
     } else {
       R.drawWorld(Object.assign({}, base, { room: S.room, camX, camY, ox, oy, player: S.player, fx: S.fx, alpha: a }));
     }
+    if (G.Settings.counter && G.Settings.counterAt === 'above' && !S.trans) drawCounterAbove(camX, camY, ox, oy, a);
     if (S.trans && S.trans.type === 'wipe') R.drawWipe(S.trans.t, S.t);
     const wiping = S.trans && S.trans.type === 'wipe';
     const banner = (row, text, color, fade) => {
@@ -260,10 +251,52 @@ G.Play = (function () {
     if (S.debug) drawDebug();
   }
 
-  function moveKeysText() {
-    const b = G.Binds.get();
-    if (b.left.includes('ArrowLeft') && b.right.includes('ArrowRight')) return 'arrows';
-    return ['up', 'left', 'down', 'right'].map(a => G.Binds.first(a)).join('');
+  // ---------- the dash / grab-jump counter (Options > Display) ----------
+  // Dashes and grab jumps left: in a corner of the play area all the time, or above you for a
+  // moment (COUNTER_SHOW seconds) after a dash or a grab jump.
+  function counterParts(words) {
+    const p = S.player, w = S.world;
+    const num = (n) => [n === Infinity ? 'inf' : String(n), n > 0 ? K.accent : K.textDim];
+    const d = num(p.dashesLeft(w)), g = num(p.grabJumpsLeft(w));
+    return words ? [['dash ', K.textDim], d, ['   grab ', K.textDim], g] : [d, [' | ', K.textDim], g];
+  }
+  function drawCounterCorner() {
+    const R = G.Render, at = G.Settings.counterAt;
+    const parts = counterParts(true), len = parts.reduce((n, q) => n + q[0].length, 0);
+    let row = at[0] === 't' ? CFG.VIEW_TOP : CFG.VIEW_TOP + CFG.VIEW_ROWS - 1;
+    if (at === 'br' && G.Net && G.Net.connected) row--;   // (the online tag is in that corner)
+    let col = at[1] === 'l' ? 1 : CFG.VIEW_COLS - 1 - len;
+    R.fillCells(col - 1, row, len + 2, 1, K.bg);   // (solid: a room's walls showing through made it hard to read)
+    for (const [t, c] of parts) { R.text(col, row, t, c); col += t.length; }
+  }
+  // above the @ (small, like the name tags online), fading out at the end
+  function drawCounterAbove(camX, camY, ox, oy, a) {
+    const p = S.player, R = G.Render;
+    if (p.countT <= 0 || p.state === 'dead') return;
+    const fade = Math.min(1, p.countT / CFG.COUNTER_FADE);
+    R.clipView();
+    R.setView(camX, camY, ox, oy);
+    R.label(p.drawX(a) + p.w / 2, p.drawY(a) - 1.5 - C, counterParts(false), fade, 0.6);   // (where name tags go)
+    R.ctx.restore();
+  }
+
+  // ---------- the bar at the bottom: the keys you play with (Options > Display) ----------
+  // Each action shows the key you last pressed for it (G.Binds.shown), in the primary color.
+  function drawBar() {
+    const R = G.Render, b = G.Binds, cols = CFG.VIEW_COLS;
+    let parts = S.fromEditor
+      ? [['Esc', 'back to editor'], [b.shown('retry'), 'retry'], ['F1', 'debug']]
+      : [[b.moveKeys(), 'move'], [b.shown('jump'), 'jump'], [b.shown('dash'), 'dash'], [b.shown('grab'), 'grab'], [b.shown('retry'), 'retry'], ['Esc', 'pause']];
+    parts = parts.filter(q => q[0]);   // (an action with no key)
+    const width = (list) => list.reduce((n, q) => n + q[0].length + 1 + q[1].length, 0) + 2 * (list.length - 1);
+    while (parts.length > 1 && width(parts) > cols) parts.pop();   // long key names: drop the last ones
+    let col = Math.max(0, Math.floor((cols - width(parts)) / 2));
+    const row = CFG.SCREEN_ROWS - 1;
+    for (const [key, word] of parts) {
+      R.text(col, row, key, K.accent);
+      R.text(col + key.length + 1, row, word, K.textDim);
+      col += key.length + 1 + word.length + 2;
+    }
   }
 
   function drawHud() {
@@ -279,13 +312,8 @@ G.Play = (function () {
     if (left.length > maxLeft) left = left.slice(0, Math.max(0, maxLeft - 1)) + '~';
     R.text(1, 0, left, K.textDim);
     R.textRight(cols - 1, 0, right, S.run.assisted ? K.warn : K.text);
-    if (G.Settings.showHints) {
-      const f = G.Binds.first;
-      const hint = S.fromEditor
-        ? 'Esc back to editor   ' + f('retry') + ' retry   F1 debug'
-        : moveKeysText() + ' move  ' + f('jump') + ' jump  ' + f('dash') + ' dash  ' + f('grab') + ' grab  Esc pause  ' + f('retry') + ' retry';
-      R.textCenter(CFG.SCREEN_ROWS - 1, hint.slice(0, cols), K.textDim);
-    }
+    if (G.Settings.showBar) drawBar();
+    if (G.Settings.counter && G.Settings.counterAt !== 'above') drawCounterCorner();
     if (G.Net) G.Net.drawHud(S);
   }
 

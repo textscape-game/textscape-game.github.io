@@ -171,6 +171,7 @@ G.Binds = (function () {
   const LABEL = { left: 'Left', right: 'Right', up: 'Up', down: 'Down', jump: 'Jump', dash: 'Dash', grab: 'Grab', retry: 'Retry room', chat: 'Chat' };
   const FIXED_LABEL = { pause: 'Pause', debug: 'Debug view', prevRoom: 'Room skip', nextRoom: 'Room skip' };
   let binds = null;
+  let used = null;   // the keys you used last (see noteKey): { move: slot, jump: code, dash: code, ... }
 
   function defaults() { return JSON.parse(JSON.stringify(CFG.DEFAULT_BINDS)); }
   // saved or imported bindings -> clean ones; actions missing from b keep base's keys (default: the defaults)
@@ -198,7 +199,7 @@ G.Binds = (function () {
     b[action] = list.filter((c, i) => list.indexOf(c) === i).slice(0, CFG.BIND_SLOTS);
     save();
   }
-  function reset() { binds = defaults(); save(); }
+  function reset() { binds = defaults(); save(); used = {}; G.Store.set('keysused', used); }   // (and the keys you used)
   function replace(b) { binds = sanitize(b, get()); save(); }   // a settings file was imported
 
   // Where else is this code used? Returns labels of the other actions / fixed keys.
@@ -240,5 +241,43 @@ G.Binds = (function () {
   // First key of an action, for hints ("C jump").
   function first(action) { const c = get()[action][0]; return c ? G.Input.keyName(c) : '?'; }
 
-  return { ACTIONS, LABEL, load, save, get, set, reset, replace, usesOf, conflicts, first, defaults, sanitize };
+  // The keys you actually play with, for the bar at the bottom of a level: for each action, the key
+  // you pressed for it last (G.Play notes every key press in a level). The four move keys go by
+  // the slot of the left/right key you used last, so WASD players see WASD before ever pressing W.
+  // Kept in the browser, so the next visit starts with them.
+  const MOVES = ['up', 'left', 'down', 'right'];
+  function usedKeys() {
+    if (!used) {
+      const raw = G.Store.get('keysused', {});
+      used = raw && typeof raw === 'object' && !Array.isArray(raw) ? Object.assign({}, raw) : {};
+    }
+    return used;
+  }
+  function noteKey(code) {
+    const b = get(), u = usedKeys();
+    let changed = false;
+    for (const a of ACTIONS) {
+      const i = b[a].findIndex(c => expandOne(c).includes(code));
+      if (i < 0) continue;
+      if (a === 'left' || a === 'right') { if (u.move !== i) { u.move = i; changed = true; } }
+      else if (!MOVES.includes(a) && u[a] !== b[a][i]) { u[a] = b[a][i]; changed = true; }
+    }
+    if (changed) G.Store.set('keysused', u);
+  }
+  // the key to show for an action ('' if it has none): the one you use, while it's still bound to it
+  function usedCode(action) {
+    const list = get()[action], u = usedKeys();
+    if (MOVES.includes(action)) return list[Number.isInteger(u.move) ? u.move : 0] || list[0] || '';
+    return (list.includes(u[action]) ? u[action] : list[0]) || '';
+  }
+  function shown(action) { const c = usedCode(action); return c ? G.Input.keyName(c) : ''; }
+  // the move keys as one word: 'arrows', or the four in the order up left down right ('WASD')
+  function moveKeys() {
+    const codes = MOVES.map(usedCode);
+    if (codes.join() === 'ArrowUp,ArrowLeft,ArrowDown,ArrowRight') return 'arrows';
+    if (codes.some(c => !c)) return '';
+    return codes.map(G.Input.keyName).join(codes.every(c => G.Input.keyName(c).length === 1) ? '' : '/');
+  }
+
+  return { ACTIONS, LABEL, load, save, get, set, reset, replace, usesOf, conflicts, first, defaults, sanitize, noteKey, shown, moveKeys };
 })();

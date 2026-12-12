@@ -27,7 +27,8 @@ G.Net = (function () {
   const FX_ARGS = new Map([['u', 4], ['b', 4], ['t', 4], ['x', 2]]);
   const FX_MAX = 24;                // effects in one update (and queued per player)
   const NOPE = {
-    'no-room': (code) => 'There is no game with the code ' + code + '. Check the code?',
+    'no-room': (code) => (official() || mode !== 'p2p' ? 'There is no game with the code ' + code + '. Check the code?'
+      : 'No local copy hosts ' + code + ". Games on the website can't be joined from here."),
     full: () => 'That game is full.',
     busy: () => (mode === 'p2p' ? 'Could not start a game right now. Try again.'
       : 'The server is full right now. Try again in a bit' + (offerP2P() ? ', or host peer-to-peer.' : '.')),
@@ -70,6 +71,12 @@ G.Net = (function () {
   // ?server=... in the page address, else the site the page came from if that site is a Textscape
   // server (server.py on this computer or at school), else CFG.NET_SERVER (the game on GitHub Pages
   // uses the one on Render). With none of them, games go peer-to-peer.
+  // Only the website (G.officialSite) uses CFG.NET_SERVER: a local copy, which may have been edited,
+  // plays only with other local copies (and Render refuses other pages anyway: ORIGINS).
+  const official = () => G.officialSite();
+  // Peer-to-peer games are found by name on the public matchmaker: local copies use their own names,
+  // so they never find the website's games, and the website's never find theirs.
+  const p2pPrefix = () => 'textscape-' + (official() ? '' : 'local-') + 'v' + PROTOCOL + '-';
   const fromSite = /^https?:$/.test(location.protocol);
   let siteServer = null;            // does the page's own site run server.py? null: not known yet
   const siteAsked = performance.now();
@@ -86,7 +93,7 @@ G.Net = (function () {
   function server() {
     let s = G.devParam('server');   // (testing only: see G.devParam)
     // (until the site's own /health has answered, siteServer is null: then NET_SERVER goes first)
-    s = String(s || (fromSite && siteServer === true ? location.origin : '') || CFG.NET_SERVER ||
+    s = String(s || (fromSite && siteServer === true ? location.origin : '') || (official() ? CFG.NET_SERVER : '') ||
       (fromSite && siteServer === null ? location.origin : '')).trim().replace(/\/+$/, '');
     if (!s) return '';
     if (!/^[a-z]+:\/\//i.test(s)) s = (/^(localhost|127\.|10\.|192\.168\.)/.test(s) ? 'http://' : 'https://') + s;
@@ -147,7 +154,8 @@ G.Net = (function () {
     // server. Joining: the code's length says which kind of game it is.
     const p2pCode = !!(w.code && G.P2P && G.P2P.isCode(w.code));
     if (w.code && !p2pCode && !server()) {
-      error = 'Codes with 4 characters are games on the online server, and there is none here. Peer-to-peer codes have 5.';
+      error = official() ? 'Codes with 4 characters are games on the online server, and there is none here. Peer-to-peer codes have 5.'
+        : "This local copy has no online server, and it can't join games on the website.";
       return;
     }
     mode = (w.host ? w.p2p || !server() : p2pCode) ? 'p2p' : 'server';
@@ -354,6 +362,7 @@ G.Net = (function () {
       r = {
         id, name: '', color: '', lv: null, ln: '', r: 0, rn: '', snaps: [], rx: null, ry: null, dead: false, deaths: 0,
         sx: 1, sy: 1, lean: 0,      // squash, stretch and slant, like your own @
+        look: null, tired: false,   // their @'s color right now (null: their primary color), low stamina
         fxq: [],                    // their effects, played when the ghost gets there: { t, k, a: [numbers] }
         known: false, noticeT: -99, // level notices: not for their first update; at most one per 3 s
         drawX() { return this.rx; }, drawY() { return this.ry; },
@@ -386,7 +395,10 @@ G.Net = (function () {
       // a respawn is a jump, not a slide: don't blend across it
       if (last && ((last.dead && !dead) || Math.hypot(m.x - last.x, m.y - last.y) > 40)) p.snaps = [];
       const q = Array.isArray(m.q) ? m.q : [];
-      p.snaps.push({ t: now(), x: m.x, y: m.y, dead, sx: num(q[0], 1, 0.2, 3), sy: num(q[1], 1, 0.2, 3), lean: num(q[2], 0, -1, 1) });
+      p.snaps.push({
+        t: now(), x: m.x, y: m.y, dead, sx: num(q[0], 1, 0.2, 3), sy: num(q[1], 1, 0.2, 3), lean: num(q[2], 0, -1, 1),
+        c: G.hexColor(m.c), w: m.w === 1,   // their @'s color (missing: the primary one), tired
+      });
       if (p.snaps.length > 12) p.snaps.shift();
       for (const e of cleanFx(m.fx)) { e.t = now(); p.fxq.push(e); }
       if (p.fxq.length > FX_MAX * 2) p.fxq.splice(0, p.fxq.length - FX_MAX * 2);
@@ -415,12 +427,13 @@ G.Net = (function () {
     const S = G.Play.state, fx = S.fx;
     if (G.Game.scene !== 'play' || !inLevel() || !fx || p.lv !== S.netKey || p.r !== S.roomIndex || muted.has(p.id)) return;
     replaying = true;               // (so these don't count as your own effects)
+    const look = p.look || p.color;  // (their @'s color then: e.g. the secondary one in a dash)
     try {
       for (const { k, a } of due) {
         if (k === 'u') fx.dust(a[0], a[1], Math.round(G.clamp(a[2], 1, 8)), G.clamp(a[3], -2, 2));
-        else if (k === 'b') fx.dashBurst(a[0], a[1], a[2], a[3], p.color);
-        else if (k === 't') fx.trail({ x: a[0], y: a[1] + CFG.CELL / 2, w: 0, h: 0, sx: G.clamp(a[2], 0.2, 3), sy: G.clamp(a[3], 0.2, 3) }, p.color);
-        else if (k === 'x') fx.death(a[0], a[1], p.color);
+        else if (k === 'b') fx.dashBurst(a[0], a[1], a[2], a[3], look);
+        else if (k === 't') fx.trail({ x: a[0], y: a[1] + CFG.CELL / 2, w: 0, h: 0, sx: G.clamp(a[2], 0.2, 3), sy: G.clamp(a[3], 0.2, 3) }, look);
+        else if (k === 'x') fx.death(a[0], a[1], look);
       }
     } finally { replaying = false; }
   }
@@ -431,7 +444,7 @@ G.Net = (function () {
     let i = s.length - 1;
     while (i > 0 && s[i].t > t) i--;
     const a = s[i], b = s[i + 1];
-    p.dead = a.dead;
+    p.dead = a.dead; p.look = a.c; p.tired = a.w;
     if (!b || t <= a.t) { p.rx = a.x; p.ry = a.y; p.sx = a.sx; p.sy = a.sy; p.lean = a.lean; return; }
     const k = Math.min(1, (t - a.t) / (b.t - a.t || 1));
     p.rx = a.x + (b.x - a.x) * k; p.ry = a.y + (b.y - a.y) * k;
@@ -476,6 +489,11 @@ G.Net = (function () {
       s: p.state === 'dead' ? 'x' : p.state[0], d: S.run.deaths,
     };
     if (p.sx !== 1 || p.sy !== 1 || p.lean !== 0) st.q = [r2(p.sx), r2(p.sy), r2(p.lean)];   // squash, stretch, slant
+    // your @'s color when it isn't the primary one (after a dash: the secondary color; two dashes:
+    // pink), and w when tired: their game flashes it red. (Older games ignore both.)
+    const look = p.baseColor(S.world);
+    if (look !== myColor()) st.c = look;
+    if (p.tired) st.w = 1;
     if (fxOut.length) { st.fx = fxOut; fxOut = []; }
     return st;
   }
@@ -639,7 +657,7 @@ G.Net = (function () {
     conf, setName, setPublic, hostKind, setHostKind, p2pOk, lookChanged, myColor, host, join, leave, tick, othersIn, levelKey,
     event, chatPrompt, goTo, where, say, drawFeed, drawHud, statusText, mute, isMuted, recordFx,
     isHost: (p) => !!(room && room.p2p && p && p.id === 1),    // peer-to-peer: the host always has id 1
-    server, refreshGames, gamesText, inviteLink, copyInvite,
+    server, refreshGames, gamesText, inviteLink, copyInvite, official, p2pPrefix,
     protocol: PROTOCOL,
     get mode() { return mode; },
     get connected() { return status === 'on'; },
@@ -786,6 +804,8 @@ G.Net = (function () {
       if (st === 'off') {
         lines = N.error ? [N.error] : N.server() ? ['Host a game, or join one with its code.']
           : ['Host a game, or join one with its code or link.', 'No online server here: games go peer-to-peer.'];
+        // a local copy (not the website) never meets the website's players: say so
+        if (!N.error && !N.official()) lines = [lines[0], 'Local copy: you can only play other local copies.'];
         color = N.error ? K.warn : K.textDim;
       } else {
         lines = [N.statusText()];

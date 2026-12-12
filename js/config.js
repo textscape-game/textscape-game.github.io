@@ -8,11 +8,16 @@ G.CFG = {
   STORE_PREFIX: 'textscape.',
   OLD_STORE_PREFIX: 'glyphdash.',   // the game's old name: saves under it are copied over once
 
-  // Online server for multiplayer (server.py on Render), for the game on GitHub Pages or opened
-  // from a file. A page served by server.py itself (e.g. http://localhost:7878) uses that server.
+  // Online server for multiplayer (server.py on Render), used only by the game on its website
+  // (OFFICIAL_SITE). A page served by server.py itself (e.g. http://localhost:7878) uses that server.
   // Empty: no online server, games go peer-to-peer.
-  // A ?server=... in the page address overrides this (handy for testing).
+  // A ?server=... in the address of a local page overrides this (handy for testing).
   NET_SERVER: 'https://textscape.onrender.com',
+  // The game's website. Only pages from it play with everyone: they use NET_SERVER and the public
+  // peer-to-peer games. Any other copy (opened from a file, from localhost, or a fork put online
+  // somewhere else) plays only with other such copies, so an edited copy can't join the real games.
+  // The online server checks it too: ORIGINS in render.yaml must name the same site.
+  OFFICIAL_SITE: 'https://mladiburneraccount.github.io',
 
   // Peer-to-peer games (js/p2p.js): picked on the Multiplayer screen's Host row, and the only
   // kind of game when there is no online server.
@@ -81,6 +86,10 @@ G.CFG = {
     COLLECT_SECURE: 0.12,
   },
 
+  // The dash / grab-jump counter in its 'above you' spot: how long it shows after a dash or a grab
+  // jump (seconds), the last part of that fading out.
+  COUNTER_SHOW: 1.0, COUNTER_FADE: 0.3,
+
   COLORS: {
     bg: '#0b0d12',
     bgDot: '#3a4458',
@@ -91,8 +100,6 @@ G.CFG = {
     crumble: '#e8893a',
     crumbleShake: '#ffc080',
     crumbleGone: '#4a3524',
-    crystal: '#5cf08a',
-    crystalOff: '#2a5a40',
     spring: '#ffd84d',
     collectible: '#ffcc33',
     collectibleGhost: '#7a6a35',
@@ -120,6 +127,8 @@ G.CFG = {
     get accent2() { return G.theme().accent2; },        // the secondary color: titles blend into it
     get wipe() { return G.theme().wipe; },              // the death wipe's characters
     get paletteSel() { return G.theme().paletteSel; },  // behind the editor's chosen brush
+    get crystal() { return G.theme().accent2; },        // dash crystals: the secondary color
+    get crystalOff() { return G.theme().crystalOff; },  // ...a dark one while it grows back
   },
 
   // Default key bindings (KeyboardEvent.code values), changeable in Options > Controls.
@@ -153,9 +162,12 @@ G.CFG = {
 
 G.DEFAULT_SETTINGS = {
   showTimer: true,
-  showHints: true,
+  showHints: true,    // a room's hint lines when you enter it
+  showBar: true,      // the bottom line in a level: the keys you play with
   showExits: true,    // faint arrows at the room's exits
   screenShake: true,  // the screen shakes on dashes, deaths and springs
+  counter: true,      // dashes and grab jumps left (Options > Display > Dash/grab counter)
+  counterAt: 'tl',    // where: a corner of the play area (G.COUNTER_SPOTS) or 'above' you, for a moment
   font: 'plain',      // 'plain' (the system's monospace font) or 'block' (js/font.js: pixel letters with a 3D edge)
   speed: 1,           // game speed assist: 0.5 .. 1
   infStamina: false,
@@ -167,10 +179,14 @@ G.DEFAULT_SETTINGS = {
   dashColor: G.CFG.COLORS.playerNoDash, // secondary: the @ once its dash is used up
 };
 G.FONTS = ['plain', 'block'];   // Options > Font
+// Options > Counter position: where the dash / grab-jump counter shows, and its name there
+G.COUNTER_SPOTS = { tl: 'top left', tr: 'top right', bl: 'bottom left', br: 'bottom right', above: 'above you' };
 
 G.clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 G.approach = (v, t, d) => (v < t ? Math.min(v + d, t) : Math.max(v - d, t));
 G.lerp = (a, b, t) => a + (b - a) * t;
+// a tired @ (low stamina) flashes red: true in the red half of each 0.2 s (t: the player's clock)
+G.tiredFlash = (t) => Math.floor(t * 10) % 2 === 0;
 G.hash2 = (x, y) => {
   let h = (x * 374761393 + y * 668265263) | 0;
   h = Math.imul(h ^ (h >>> 13), 1274126177);
@@ -228,7 +244,8 @@ G.hexColor = (s) => {
     }
     return G.mixColor(c, '#ffffff', hi);
   };
-  // G.theme(): {accent, accent2, wipe, paletteSel}, worked out again only when the colors change
+  // G.theme(): {accent, accent2, wipe, paletteSel, crystalOff}, worked out again only when the
+  // colors change (the same object until then)
   let key = null, out = null;
   G.theme = function () {
     const S = G.Settings || G.DEFAULT_SETTINGS;
@@ -243,6 +260,7 @@ G.hexColor = (s) => {
       // five steps from the primary to the secondary color, each one dark (mostly background)
       wipe: [0.22, 0.3, 0.26, 0.32, 0.22].map((k, i) => G.mixColor(K.bg, G.mixColor(a, b, i / 4), k)),
       paletteSel: G.mixColor(K.bg, a, 0.23),
+      crystalOff: G.mixColor(K.bg, b, 0.4),
     };
     return out;
   };
@@ -257,6 +275,9 @@ G.devLocal = (loc) => {
   loc = loc || location;
   return loc.protocol === 'file:' || /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(loc.hostname || '');
 };
+// Is this page the game's website (CFG.OFFICIAL_SITE)? Everything else is a "local copy" for
+// multiplayer: it never connects to the website's games. (A file page's origin is "null".)
+G.officialSite = (loc) => String((loc || location).origin || '') === G.CFG.OFFICIAL_SITE;
 G.devParam = (name, loc) => {
   loc = loc || location;
   if (!G.devLocal(loc)) return '';
