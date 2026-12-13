@@ -18,7 +18,8 @@ G.Play = (function () {
         S.run.deaths++;
         S.deathT = P.DEATH_TIME;
         const y = Math.min(p.y + p.h / 2, S.room.ph - 4);
-        S.fx.death(p.x + p.w / 2, y, p.color(w));
+        const St = G.Settings;   // (your death effect: Cosmetics)
+        S.fx.death(p.x + p.w / 2, y, { look: p.color(w), primary: St.color, secondary: St.dashColor }, G.Cosmetics.equipped('death').id);
         w.shake(3, 0.25);
       },
       // a checkpoint flag was touched: respawn there while in this room
@@ -206,6 +207,7 @@ G.Play = (function () {
       res.best = pr.best;
       res.everGot = pr.collected.length;
     });
+    res.unlocked = G.Cosmetics.check();   // achievements this run earned: the stats screen names their cosmetics
     G.Game.setScene('stats', res);
   }
 
@@ -404,6 +406,7 @@ G.Game = (function () {
 
   function boot() {
     G.loadSettings();
+    G.Cosmetics.check();   // achievements earned by progress from before (or a new achievement)
     G.Binds.load();
     G.Render.init(document.getElementById('screen'));
     G.builtinProblems = [];

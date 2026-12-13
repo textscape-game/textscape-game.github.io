@@ -275,6 +275,7 @@
         { label: 'Play', action: () => G.Game.setScene('select', { mode: 'play' }) },
         { label: 'Multiplayer', action: () => G.Game.setScene('multi', { back: 'title' }) },
         { label: 'Level editor', action: () => G.Game.setScene('select', { mode: 'edit' }) },
+        { label: 'Cosmetics', action: () => G.Game.setScene('cosmetics', { back: 'title' }) },
         { label: 'Options & assist', action: () => G.Game.setScene('options', { back: 'title' }) },
         { label: "What's new", action: () => G.Game.setScene('news', { back: 'title' }) },
       ]);
@@ -291,7 +292,7 @@
       drawLogo(3, this.t);
       R().textCenter(9, 'an ASCII precision platformer', K.textDim);
       this.menu.draw(11, 18);
-      if (G.Net && G.Net.connected) R().textCenter(16, G.Net.statusText(), K.good);
+      if (G.Net && G.Net.connected) R().textCenter(17, G.Net.statusText(), K.good);
       // a tiny running @ along the bottom
       const x = (this.t * 9) % (COLS + 6) - 3;
       const bounce = Math.abs(Math.sin(this.t * 6)) * 0.6;
@@ -423,24 +424,11 @@
       const S = () => G.Settings;
       const save = () => G.saveSettings();
       const toggle = (label, key, note) => ({ label, note, value: () => onOff(S()[key]), change: () => { S()[key] = !S()[key]; save(); } });
-      // a hex color typed into the text box; empty puts the default back
-      const colorItem = (label, key, note) => ({
-        label, note, plain: true, value: () => S()[key], swatch: () => S()[key],
-        action: () => G.UI.ask('Hex color (empty = default):', S()[key], 7, (v) => {
-          if (v == null) return;
-          const c = v === '' ? G.DEFAULT_SETTINGS[key] : G.hexColor(v);
-          if (!c) { this.msg = '"' + v + '" is not a hex color. Try something like #ff8800.'; return; }
-          S()[key] = c; save(); this.msg = '';
-          if (G.Net) G.Net.lookChanged();
-        }),
-      });
       const spots = Object.keys(G.COUNTER_SPOTS);
       this.menu = new GroupMenu([
         { label: 'Controls (change keys)', action: () => G.Game.setScene('controls', { back: this.back }) },
         { group: 'Customization', items: [
-          // (the whole theme follows them at once: K.accent and K.accent2 read the settings)
-          colorItem('Primary color', 'color', 'Your @ (others see it online), menus and titles.'),
-          colorItem('Secondary color', 'dashColor', "Your @ after a dash, dash crystals and the titles."),
+          // (the primary and secondary color are on the Cosmetics screen)
           // (the whole screen redraws in the new font at once: G.Render notices the change)
           { label: 'Font', note: "The block font isn't hitbox-accurate.", value: () => S().font, change: (d) => { const f = G.FONTS; S().font = f[(f.indexOf(S().font) + d + f.length) % f.length]; save(); } },
           // (a playtester's idea; not an assist: it only saves pressing grab)
@@ -525,6 +513,7 @@
         { label: 'Resume', action: () => G.Game.setScene('play', { resume: true }) },
         { label: 'Retry room', action: () => { G.Game.setScene('play', { resume: true }); G.Play.retryRoom(); } },
         { label: 'Options & assist', action: () => G.Game.setScene('options', { back: 'pause' }) },
+        { label: 'Cosmetics', action: () => G.Game.setScene('cosmetics', { back: 'pause' }) },
         { label: 'Multiplayer', action: () => G.Game.setScene('multi', { back: 'pause' }) },
         { label: 'Edit this level', action: () => {
           const key = st.key;
@@ -550,6 +539,141 @@
     },
   };
 
+  // ---------- cosmetics (js/cosmetics.js) ----------
+  // Your two colors and the cosmetics you wear, with a preview: your @ at 3 times the size, switching
+  // between its normal and its after-dash colors, and the death effect playing while that row is
+  // chosen. Left/right go through every cosmetic of a slot, locked ones too: a locked one shows in
+  // the preview but is never worn (leaving the row goes back to the one you wear).
+  // a hex color typed into the text box; empty puts the default back (scene.msg: what went wrong)
+  const colorItem = (scene, label, key, note) => ({
+    label, note, plain: true, value: () => G.Settings[key], swatch: () => G.Settings[key],
+    action: () => G.UI.ask('Hex color (empty = default):', G.Settings[key], 7, (v) => {
+      if (v == null) return;
+      const c = v === '' ? G.DEFAULT_SETTINGS[key] : G.hexColor(v);
+      if (!c) { scene.msg = '"' + v + '" is not a hex color. Try something like #ff8800.'; return; }
+      // (the whole theme follows at once: K.accent and K.accent2 read the settings)
+      G.Settings[key] = c; G.saveSettings(); scene.msg = '';
+      if (G.Net) G.Net.lookChanged();   // others see the new color (the secondary goes with your cosmetics)
+    }),
+  });
+  const PV = { col: 34, row: 2, w: 20, h: 14 };   // the preview box
+  const PV_SIZE = 3, PV_FX = 1.5;                 // the @'s size in it, the death effect's
+  const SWAP = 1.5, DEATH_EVERY = 1.6, DEAD_FOR = 0.9;
+  const cosmetics = {
+    enter(arg) {
+      this.back = arg.back || 'title';
+      this.msg = ''; this.t = 0;
+      this.fx = new G.Particles();
+      this.deathT = 0; this.deadT = 0;
+      this.browse = { look: null, death: null };   // the one shown, when it isn't the one worn
+      const slotItem = (label, slot) => ({
+        label, slot, value: () => this.shown(slot).name,
+        dim: () => !G.Cosmetics.unlocked(this.shown(slot)),
+        change: (d) => {
+          const l = G.Cosmetics.list(slot), i = l.indexOf(this.shown(slot));
+          const c = l[(i + d + l.length) % l.length];
+          this.browse[slot] = c;
+          G.Cosmetics.equip(slot, c.id);   // (only when it's unlocked)
+          this.msg = '';
+          if (slot === 'death') this.deathT = 0;   // play it now
+        },
+      });
+      this.menu = new Menu([
+        colorItem(this, 'Primary color', 'color', 'Your @ (others see it online), menus and titles.'),
+        colorItem(this, 'Secondary color', 'dashColor', 'Your @ after a dash, crystals, titles, cosmetics.'),
+        { header: true, label: '' },
+        slotItem('On your @', 'look'),
+        slotItem('Death effect', 'death'),
+        { header: true, label: '' },
+        { label: 'Back', action: () => this.leaveTo() },
+      ]);
+    },
+    shown(slot) { return this.browse[slot] || G.Cosmetics.equipped(slot); },
+    leaveTo() { G.Game.setScene(this.back === 'pause' ? 'pause' : 'title'); },
+    item() { return this.menu.items[this.menu.sel]; },
+    update() {
+      if (I().hit.back) { this.leaveTo(); return; }
+      const before = this.menu.sel;
+      this.menu.update();
+      if (this.menu.sel !== before) { this.browse = { look: null, death: null }; this.msg = ''; this.deathT = 0; this.deadT = 0; }
+      this.t += CFG.DT;
+      // the death effect, again and again, while its row is chosen
+      const it = this.item();
+      if (it && it.slot === 'death') {
+        this.deathT -= CFG.DT;
+        if (this.deathT <= 0) {
+          this.deathT = DEATH_EVERY; this.deadT = DEAD_FOR;
+          this.fx.clear();
+          G.Cosmetics.death(this.fx, 0, 0, this.colors(), this.shown('death').id);
+        }
+      } else if (this.fx.list.length && this.deadT <= 0) this.fx.clear();
+      this.deadT = Math.max(0, this.deadT - CFG.DT);
+      this.fx.update(CFG.DT);
+    },
+    // the preview's colors right now: it shows the normal and the after-dash look in turn
+    dashed() { return Math.floor(this.t / SWAP) % 2 === 1; },
+    colors() {
+      const S = G.Settings;
+      return { look: this.dashed() ? S.dashColor : S.color, primary: S.color, secondary: S.dashColor };
+    },
+    draw() {
+      if (this.back === 'pause') { G.Play.draw(); R().box(0, 0, COLS, ROWS); }
+      const title = ' COSMETICS ';
+      R().fillCells(Math.floor((COLS - title.length) / 2), 0, title.length, 1, K.bg);
+      R().titleCenter(0, title);
+      // the rows, from row 3; values in a column (names cut to 10, the preview has them whole)
+      this.menu.items.forEach((it, i) => {
+        if (it.header) return;
+        const y = 3 + i, sel = i === this.menu.sel;
+        const dim = typeof it.dim === 'function' ? it.dim() : it.dim;
+        const color = sel ? K.accent : (dim ? K.textDim : K.text);
+        R().text(1, y, sel ? '>' : ' ', K.accent);
+        R().text(3, y, it.label, color);
+        if (!it.value) return;
+        const v = String(it.value()).slice(0, 10), s = it.plain ? v : '< ' + v + ' >';
+        R().text(19, y, s, color);
+        if (it.swatch) R().text(19 + s.length + 1, y, '@', it.swatch());
+      });
+      this.drawPreview();
+      // what the chosen cosmetic is, and how to get it
+      const it = this.item(), slot = it && it.slot;
+      if (slot) {
+        const c = this.shown(slot);
+        R().textCenter(18, (c.name + ': ' + c.desc).slice(0, COLS - 2), K.text);
+        const how = G.Cosmetics.howTo(c);
+        G.UI.wrap(how, COLS - 4).slice(0, 2).forEach((l, i) => R().textCenter(19 + i, l, G.Cosmetics.unlocked(c) ? K.good : K.warn));
+      }
+      const row = ROWS - 2;
+      if (this.msg) R().textCenter(row, this.msg.slice(0, COLS - 2), K.warn);
+      else if (it && it.note) R().textCenter(row, it.note, K.warn);
+      else R().textCenter(row, slot ? 'left/right look through them   Esc back' : 'Enter choose   Esc back', K.textDim);
+    },
+    drawPreview() {
+      R().box(PV.col, PV.row, PV.w, PV.h);
+      const cw = R().cw, ch = R().ch, S = G.Settings, dashed = this.dashed();
+      const bx = (PV.col + PV.w / 2) * cw, by = (PV.row + PV.h - 4) * ch;   // the @'s bottom middle
+      for (let c = PV.col + 2; c < PV.col + PV.w - 2; c++) R().glyphPx('#', K.wall, c * cw, by);   // a floor
+      if (this.deadT <= 0) {
+        const g = PV_SIZE;
+        R().glyphPx('@', dashed ? S.dashColor : S.color, bx - cw / 2, by - ch, 1, g, g);   // (scaled around its bottom middle)
+        R().lookPx(this.shown('look'), bx, by, G.Cosmetics.lookColor(dashed, S.color, S.dashColor), { size: g, t: this.t });
+      }
+      const cap = dashed ? 'after a dash' : 'normal';
+      R().text(Math.floor(PV.col + (PV.w - cap.length) / 2), PV.row + PV.h - 2, cap, K.textDim);
+      if (!this.fx.list.length) return;
+      // the death effect: world units around the @'s middle, PV_FX times the size, inside the box
+      const ctx = R().ctx, ux = cw / CFG.CELL * PV_FX, uy = ch / CFG.CELL * PV_FX;
+      const cx = bx, cy = by - ch * PV_SIZE / 2;
+      ctx.save();
+      ctx.beginPath(); ctx.rect((PV.col + 1) * cw, (PV.row + 1) * ch, (PV.w - 2) * cw, (PV.h - 2) * ch); ctx.clip();
+      for (const q of this.fx.list) {
+        const al = q.fade ? Math.max(0, q.life / q.max) : 1, g = PV_FX;
+        R().glyphPx(q.ch, q.color, cx + q.x * ux - cw / 2, cy + q.y * uy + ch * g / 2 - ch, al, g * (q.sx || 1), g * (q.sy || 1));
+      }
+      ctx.restore();
+    },
+  };
+
   // ---------- stats ----------
   const stats = {
     enter(res) { this.res = res; this.t = 0; },
@@ -571,6 +695,10 @@
       lines.forEach(([a, b], i) => { R().text(13, 8 + i * 2, a, K.textDim); R().text(27, 8 + i * 2, b.slice(0, 18), K.text); });
       if (r.assisted) R().textCenter(16, 'assist used: best time not recorded', K.warn);
       else if (r.midStart) R().textCenter(16, 'started mid-level: best time not recorded', K.warn);
+      else if (r.unlocked && r.unlocked.length) {   // achievements earned by this run (js/cosmetics.js)
+        const s = 'New: ' + r.unlocked.map(c => c.name).join(', ') + '! Equip in Cosmetics.';
+        R().textCenter(16, s.length <= COLS - 22 ? s : 'New cosmetics! See Cosmetics.', K.good);
+      }
       R().textCenter(17, 'Enter continue', K.textDim);
     },
   };
@@ -788,4 +916,5 @@
   G.Game.register('options', options);
   G.Game.register('pause', pause);
   G.Game.register('stats', stats);
+  G.Game.register('cosmetics', cosmetics);
 })();

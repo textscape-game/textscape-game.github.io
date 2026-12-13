@@ -18,7 +18,7 @@ G.CFG = {
   // Empty list: no online server, games go peer-to-peer.
   // A ?server=... in the address of a local page overrides this (handy for testing).
   NET_SERVERS: [
-    // { id: 'eu', name: 'Europe', url: 'https://textscape.example.com' },   // a friend's server: address to come
+    { id: 'si', name: 'Europe (SI)', url: 'https://textscape.orangenet.cc' },   // a friend's server (1.9)
     { id: 'render', name: 'Render (US)', url: 'https://textscape.onrender.com' },
   ],
   // The game's website. Only pages from it play with everyone: they use NET_SERVERS and the public
@@ -182,6 +182,8 @@ G.DEFAULT_SETTINGS = {
   counterAt: 'tl',    // where: a corner of the play area (G.COUNTER_SPOTS) or 'above' you, for a moment
   font: 'plain',      // 'plain' (the system's monospace font) or 'block' (js/font.js: pixel letters with a 3D edge)
   jumpGrab: false,    // Options > Hold jump to grab: in the air, holding jump holds grab too (not an assist)
+  look: 'none',       // Cosmetics > On your @: a G.COSMETICS id (slot 'look'); locked or unknown ones show as none
+  deathFx: 'classic', // Cosmetics > Death effect: a G.COSMETICS id (slot 'death')
   speed: 1,           // game speed assist: 0.5 .. 1
   infStamina: false,
   airDashes: 1,       // 1, 2, or 0 = infinite

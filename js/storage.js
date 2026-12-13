@@ -77,14 +77,16 @@ G.cleanSettings = function (raw, base) {
   if (G.FONTS.includes(r.font)) out.font = r.font;
   if (typeof r.counterAt === 'string' && Object.prototype.hasOwnProperty.call(G.COUNTER_SPOTS, r.counterAt)) out.counterAt = r.counterAt;
   for (const k of ['color', 'dashColor']) out[k] = G.hexColor(r[k]) || base[k];
+  // cosmetics: ids (whether it's known and unlocked is checked where it's used: G.Cosmetics.equipped)
+  for (const k of ['look', 'deathFx']) if (typeof r[k] === 'string' && /^[a-z0-9_-]{1,20}$/i.test(r[k])) out[k] = r[k];
   return out;
 };
 G.loadSettings = function () { G.Settings = G.cleanSettings(G.Store.get('settings', {}), G.DEFAULT_SETTINGS); };
 G.saveSettings = function () { G.Store.set('settings', G.Settings); };
 
 // Options > Export / Import saves: everything the game keeps in this browser, in one JSON file:
-// options, key bindings, multiplayer name and host choice, best times and collectibles, and your
-// levels. It's how to move saves to another browser or computer (or between the website and a copy
+// options, key bindings, multiplayer name and host choice, best times and collectibles, earned
+// achievements (unlocked cosmetics), and your levels. It's how to move saves to another browser or computer (or between the website and a copy
 // opened from a file), and a backup in case the browser clears its site data.
 // Importing never deletes anything: settings are replaced, progress keeps the better of the two,
 // levels are added (a level that is already here with other contents comes in as a copy).
@@ -111,6 +113,7 @@ G.SaveFile = (function () {
     const out = Object.assign({}, MARK, { settings: Object.assign({}, G.Settings), keys: G.Binds.get() });
     if (G.Net) out.multiplayer = { name: G.Net.conf().name, host: G.Net.hostKind() };
     out.progress = G.Progress.all();
+    out.unlocks = G.Cosmetics.all();   // earned achievements: { id: when }
     out.levels = G.Custom.list();
     return out;
   }
@@ -142,6 +145,11 @@ G.SaveFile = (function () {
       for (const k of Object.keys(d.progress).slice(0, 5000)) if (G.Progress.merge(k, d.progress[k])) got.progress++;
     }
     if (Array.isArray(d.levels)) got.levels = importLevels(d.levels.slice(0, MAX_LEVELS));
+    // earned achievements (and any the imported progress earns): they count as progress in the message
+    const before = Object.keys(G.Cosmetics.all()).length;
+    G.Cosmetics.merge(d.unlocks);
+    G.Cosmetics.check();
+    if (Object.keys(G.Cosmetics.all()).length > before && !got.progress) got.progress = 1;
     return got;
   }
   // A level keeps its id when that id is free here, so its best times and collectibles still match.

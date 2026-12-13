@@ -62,6 +62,7 @@ G.Net = (function () {
   const received = new Map();       // levels other players sent us: netKey -> level
   const games = { list: [], max: 16, state: 'idle', busy: false, at: -1e9, started: 0, gen: 0 };   // public games
   let sendT = 0, lastSent = '', lastSentT = 0, pendingGo = null, cfg = null;
+  let lastK = '', lastKT = 0;       // your cosmetics, as last sent (they go with 'st' now and then: myCos())
   let fxOut = [], replaying = false;  // your effects waiting to go out; true while drawing someone else's
   let hostName = null;              // peer-to-peer: who hosts the game (to notice when that changes)
 
@@ -147,13 +148,16 @@ G.Net = (function () {
       const s = G.Store.get('net', {}) || {};
       cfg = {
         name: cleanName(s.name) || 'player' + Math.floor(10 + Math.random() * 90), public: s.public === true, p2p: s.p2p === true,
-        srv: typeof s.srv === 'string' ? s.srv.slice(0, 20) : '',   // the picked server's id ('': the first)
+        // the picked server's id ('': the first). Stored as 'server': the first 1.9 push (06ccd12) stored
+        // 'srv' after every online game, when Render was the only server, so that one is ignored
+        // (players get the new first one).
+        srv: typeof s.server === 'string' ? s.server.slice(0, 20) : '',
       };
       saveConf();             // keep the random name from now on
     }
     return cfg;
   }
-  function saveConf() { G.Store.set('net', { name: cfg.name, public: cfg.public, p2p: cfg.p2p, srv: cfg.srv }); }
+  function saveConf() { G.Store.set('net', { name: cfg.name, public: cfg.public, p2p: cfg.p2p, server: cfg.srv }); }
   // The Server row: pick another of the website's servers (by id, or d = +1 / -1 to step).
   function pickServer(to) {
     const l = choices();
@@ -343,8 +347,8 @@ G.Net = (function () {
         else if (again) say('reconnected', K.good);
         else if (!n) say('hosting a ' + kind() + ' game - code ' + room.code, K.good);
         else say('joined ' + room.name + ' - ' + n + (n > 1 ? ' others' : ' other') + ' here', K.good);
-        lastSent = ''; awakeT = now(); hostName = h;
-        if (mode === 'server' && cur && choices().includes(cur)) pickServer(cur.id);   // the Server row: where the game is
+        lastSent = ''; lastK = ''; awakeT = now(); hostName = h;
+        if (mode === 'server' && cur && many() && choices().includes(cur)) pickServer(cur.id);   // the Server row: where the game is
         break;
       }
       case 'nope': {
@@ -355,7 +359,7 @@ G.Net = (function () {
         if (was) say('could not get back into the game', K.warn);
         break;
       }
-      case 'join': { const p = addPlayer(m); if (p) say(p.name + ' joined', K.good); break; }
+      case 'join': { const p = addPlayer(m); if (p) say(p.name + ' joined', K.good); lastK = ''; break; }   // (they get your cosmetics at once)
       case 'leave': {
         const p = players.get(m.id);
         if (p) { say(p.name + ' left', K.textDim); players.delete(m.id); muted.delete(m.id); }
@@ -446,6 +450,7 @@ G.Net = (function () {
         id, name: '', color: '', lv: null, ln: '', r: 0, rn: '', snaps: [], rx: null, ry: null, dead: false, deaths: 0,
         sx: 1, sy: 1, lean: 0,      // squash, stretch and slant, like your own @
         look: null, tired: false,   // their @'s color right now (null: their primary color), low stamina
+        cos: null, facing: 1,       // their cosmetics ({a, d, s}: G.Cosmetics.fromWire), the way they face
         fxq: [],                    // their effects, played when the ghost gets there: { t, k, a: [numbers] }
         known: false, noticeT: -99, // level notices: not for their first update; at most one per 3 s
         drawX() { return this.rx; }, drawY() { return this.ry; },
@@ -472,6 +477,7 @@ G.Net = (function () {
     p.lv = lv; p.r = rm;
     p.ln = cleanText(m.ln, 40); p.rn = cleanText(m.rn, 40);
     p.deaths = m.d | 0;
+    if (m.k !== undefined) { const c = G.Cosmetics.fromWire(m.k); if (c) p.cos = c; }   // their cosmetics (a bad one: ignored)
     if (lv && typeof m.x === 'number' && typeof m.y === 'number' && isFinite(m.x) && isFinite(m.y)) {
       const dead = m.s === 'x';
       const last = p.snaps[p.snaps.length - 1];
@@ -481,6 +487,7 @@ G.Net = (function () {
       p.snaps.push({
         t: now(), x: m.x, y: m.y, dead, sx: num(q[0], 1, 0.2, 3), sy: num(q[1], 1, 0.2, 3), lean: num(q[2], 0, -1, 1),
         c: G.hexColor(m.c), w: m.w === 1,   // their @'s color (missing: the primary one), tired
+        f: m.f === -1 ? -1 : 1,             // facing left (for one-sided cosmetics)
       });
       if (p.snaps.length > 12) p.snaps.shift();
       for (const e of cleanFx(m.fx)) { e.t = now(); p.fxq.push(e); }
@@ -511,12 +518,13 @@ G.Net = (function () {
     if (G.Game.scene !== 'play' || !inLevel() || !fx || p.lv !== S.netKey || p.r !== S.roomIndex || muted.has(p.id)) return;
     replaying = true;               // (so these don't count as your own effects)
     const look = p.look || p.color;  // (their @'s color then: e.g. the secondary one in a dash)
+    const cos = p.cos || {};
     try {
       for (const { k, a } of due) {
         if (k === 'u') fx.dust(a[0], a[1], Math.round(G.clamp(a[2], 1, 8)), G.clamp(a[3], -2, 2));
         else if (k === 'b') fx.dashBurst(a[0], a[1], a[2], a[3], look);
         else if (k === 't') fx.trail({ x: a[0], y: a[1] + CFG.CELL / 2, w: 0, h: 0, sx: G.clamp(a[2], 0.2, 3), sy: G.clamp(a[3], 0.2, 3) }, look);
-        else if (k === 'x') fx.death(a[0], a[1], look);
+        else if (k === 'x') fx.death(a[0], a[1], { look, primary: p.color, secondary: cos.s || look }, cos.d);   // their death effect
       }
     } finally { replaying = false; }
   }
@@ -527,7 +535,7 @@ G.Net = (function () {
     let i = s.length - 1;
     while (i > 0 && s[i].t > t) i--;
     const a = s[i], b = s[i + 1];
-    p.dead = a.dead; p.look = a.c; p.tired = a.w;
+    p.dead = a.dead; p.look = a.c; p.tired = a.w; p.facing = a.f || 1;
     if (!b || t <= a.t) { p.rx = a.x; p.ry = a.y; p.sx = a.sx; p.sy = a.sy; p.lean = a.lean; return; }
     const k = Math.min(1, (t - a.t) / (b.t - a.t || 1));
     p.rx = a.x + (b.x - a.x) * k; p.ry = a.y + (b.y - a.y) * k;
@@ -577,6 +585,7 @@ G.Net = (function () {
     const look = p.baseColor(S.world);
     if (look !== myColor()) st.c = look;
     if (p.tired) st.w = 1;
+    if (p.facing < 0) st.f = -1;   // facing left (one-sided cosmetics)
     if (fxOut.length) { st.fx = fxOut; fxOut = []; }
     return st;
   }
@@ -620,10 +629,15 @@ G.Net = (function () {
     sendT -= dt;
     if (sendT > 0) return;
     sendT = SEND_EVERY;
-    const str = JSON.stringify(myState());
-    if (str !== lastSent || t - lastSentT > 1) {      // standing still: only a heartbeat
+    const st = myState(), str = JSON.stringify(st);
+    // your cosmetics (k: G.Cosmetics.wire()) go along at once when they change (or someone joined),
+    // then once a second, so players who come later get them too; older games ignore them
+    const k = st.lv ? JSON.stringify(G.Cosmetics.wire()) : '';
+    const kNew = !!k && k !== lastK, kDue = !!k && (kNew || t - lastKT >= 1);
+    if (str !== lastSent || kNew || t - lastSentT > 1) {      // standing still: only a heartbeat
       lastSent = str; lastSentT = t;
-      if (ws && ws.readyState === 1) ws.send(str);
+      if (kDue) { st.k = JSON.parse(k); lastK = k; lastKT = t; }
+      if (ws && ws.readyState === 1) ws.send(kDue ? JSON.stringify(st) : str);
     }
   }
 

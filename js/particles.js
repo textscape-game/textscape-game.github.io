@@ -79,17 +79,11 @@ G.Particles = class {
     this.add({ x: p.x + p.w / 2, y: p.y + p.h - G.CFG.CELL / 2, ch: '@', color, life: 0.22, sx: p.sx, sy: p.sy, trail: true });
   }
 
-  death(x, y, color) {
+  // col: { primary, secondary, look } (the player's colors, and the @'s at that moment);
+  // effect: a death effect's id (js/cosmetics.js; unknown or missing: the classic burst)
+  death(x, y, col, effect) {
     if (this.rec) this.rec('x', x, y);
-    const n = 14;
-    for (let i = 0; i < n; i++) {
-      const a = (i / n) * Math.PI * 2;
-      this.add({ x, y, vx: Math.cos(a) * 140, vy: Math.sin(a) * 140, drag: 3.5, life: 0.55, chars: ['@', 'O', 'o', '*', '+', '.'], color });
-    }
-    for (let i = 0; i < 8; i++) {
-      const a = Math.random() * Math.PI * 2, s = 30 + Math.random() * 50;
-      this.add({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, drag: 2, life: 0.5 + Math.random() * 0.3, chars: ['x', '+', '.'], color: '#ffffff' });
-    }
+    G.Cosmetics.death(this, x, y, col, effect);
   }
 
   crumble(x, y) {

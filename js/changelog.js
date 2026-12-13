@@ -12,6 +12,23 @@
 // Letters like c with a caron show as plain c (the game draws ASCII only).
 G.CHANGELOG = [
   {
+    version: '1.9',
+    date: '2026-12-13',
+    title: '',
+    changes: [
+      'added a second online server, Europe (SI), now the default (Render (US) stays as a backup)',
+      'pick a server on the Multiplayer screen, joining with a code finds the game on either one',
+      'fixed hosting failing with some ad blockers while the server was waking up',
+      'added cosmetics: things to wear on your @ and death effects, picked on the new Cosmetics screen (title and pause menu)',
+      'cosmetics are unlocked by achievements and other players can see them in multiplayer',
+      'the first two: ears (beat a custom level without assists) and shatter (beat every main level without assists)',
+      'primary and secondary color moved from Options to the Cosmetics screen',
+      'the chat key now also shows the last 100 messages, scroll with the arrows, page up/down or the mouse wheel',
+      'added Options > Hold jump to grab: in the air, holding jump also holds grab',
+      'fixed deleting a room in the editor',
+    ],
+  },
+  {
     version: '1.8',
     date: '2026-12-12',
     title: '',

@@ -225,9 +225,48 @@ G.Render = (function () {
     for (const [t, c] of parts) for (const chr of t) { glyphPx(chr, c, x, py, alpha, s, s); x += step; }
   }
 
+  // ---------- cosmetics on the @ (js/cosmetics.js) ----------
+  // look: a 'look' cosmetic; (bx, by): the device pixel of the @'s bottom middle; color: its color.
+  // o: { sx, sy, kx: the @'s squash, stretch and slant; facing: 1 or -1; alpha; size: 1 in a
+  // level (bigger in the Cosmetics screen's preview); t: seconds, for animated ones }
+  function lookPx(look, bx, by, color, o) {
+    if (!look) return;
+    const size = o.size || 1, sx = o.sx || 1, sy = o.sy || 1, kx = o.kx || 0;
+    const m = look.mirror && o.facing < 0 ? -1 : 1;
+    const put = (q) => {
+      if (!q || typeof q.ch !== 'string' || !q.ch) return;
+      const s = (q.s || 1) * size;
+      let dx = (q.x || 0) * m * (cw / C) * size * sx;
+      const dy = (q.y || 0) * (ch / C) * size * sy;
+      dx -= kx * dy;   // the @'s slant: parts higher up move further sideways, as its letter does
+      const k = kx + (q.k || 0) * m;
+      if (q.r) {       // turned (q.r degrees, clockwise) around its middle, then slanted like the others
+        const w = cw * s * sx, h = ch * s * sy, a = o.alpha;
+        ctx.save();
+        if (a != null && a < 1) ctx.globalAlpha = a;
+        ctx.translate(Math.round(bx + dx), Math.round(by + dy));
+        ctx.transform(1, 0, -k, 1, 0, 0);
+        ctx.rotate(q.r * m * Math.PI / 180);
+        ctx.drawImage(glyph(q.ch, q.color || color), -w / 2, -h / 2, w, h);
+        ctx.restore();
+        return;
+      }
+      // glyphPx scales and slants around the cell's bottom middle: put the part's middle at (bx + dx, by + dy)
+      glyphPx(q.ch, q.color || color, bx + dx - cw / 2, by + dy + ch * s * sy / 2 - ch, o.alpha, s * sx, s * sy, k);
+    };
+    for (const q of look.parts || []) put(q);
+    if (look.draw) look.draw(put, o.t || 0);
+  }
+  // the same at a world position (the @'s bottom middle)
+  function drawLook(look, wx, wy, color, o) {
+    const [px, py] = toPx(wx, wy);
+    lookPx(look, px, py, color, o);
+  }
+
   // Other players (multiplayer): a dimmer @ with a small name tag above it. The @ has the color
   // theirs has right now (q.look: e.g. their secondary color after a dash; red flashes when
-  // tired); the name tag keeps their primary color.
+  // tired); the name tag keeps their primary color. Their cosmetic (q.cos: they send it, js/net.js)
+  // is in their secondary color, their primary once the @ shows the secondary one.
   function drawOthers(list, a) {
     const tick = performance.now() / 1000;
     for (const q of list) {
@@ -235,7 +274,12 @@ G.Render = (function () {
       const x = q.drawX(a), y = q.drawY(a);
       const look = q.tired && G.tiredFlash(tick) ? K.playerTired : (q.look || q.color);
       cell(x + 3 - C / 2, y + 7 - C, '@', look, 0.8, q.sx || 1, q.sy || 1, q.lean || 0);
-      label(x + 3, y - 1.5 - C, [[q.name.slice(0, 12), q.color]], 0.65, 0.6);
+      const cos = q.cos && q.cos.s && G.Cosmetics.get(q.cos.a, 'look');
+      if (cos) {
+        const color = G.Cosmetics.lookColor(!!q.look && q.look === q.cos.s, q.color, q.cos.s);
+        G.Render.drawLook(cos, x + 3, y + 7, color, { sx: q.sx, sy: q.sy, kx: q.lean, facing: q.facing, alpha: 0.8, t: tick });   // (through G.Render: tests watch it)
+      }
+      label(x + 3, y - 1.5 - C - (cos ? G.Cosmetics.top(cos) : 0), [[q.name.slice(0, 12), q.color]], 0.65, 0.6);
     }
   }
 
@@ -263,7 +307,12 @@ G.Render = (function () {
     const p = o.player;
     if (p && p.state !== 'dead' && !o.hidePlayer) {
       const px = p.drawX ? p.drawX(a) : p.x, py = p.drawY ? p.drawY(a) : p.y;
-      cell(px + p.w / 2 - C / 2, py + p.h - C, '@', p.color(o.world), 1, p.sx, p.sy, p.drawLean ? p.drawLean(a) : 0);
+      const lean = p.drawLean ? p.drawLean(a) : 0;
+      cell(px + p.w / 2 - C / 2, py + p.h - C, '@', p.color(o.world), 1, p.sx, p.sy, lean);
+      // your cosmetic (Cosmetics > On your @): the secondary color, the primary once the dash is used up
+      const St = G.Settings || G.DEFAULT_SETTINGS;
+      const color = G.Cosmetics.lookColor(p.dashes <= 0, St.color, St.dashColor);
+      G.Render.drawLook(G.Cosmetics.equipped('look'), px + p.w / 2, py + p.h, color, { sx: p.sx, sy: p.sy, kx: lean, facing: p.facing, t: o.time || 0 });
     }
     if (o.fx) {
       for (const q of o.fx.list) {
@@ -383,7 +432,7 @@ G.Render = (function () {
   }
 
   return {
-    init, resize, clear, glyphPx, glyphAt, text, textCenter, textRight, titleCenter, fillCells, box, label,
+    init, resize, clear, glyphPx, glyphAt, text, textCenter, textRight, titleCenter, fillCells, box, label, lookPx, drawLook,
     setView, cell, drawWorld, drawEditorGrid, editorCellPx, BLOCK_MAP_BELOW, clipView, drawWipe, debugRect,
     eventCell, eventPos, tileLook,
     get canvas() { return canvas; }, get ctx() { return ctx; },
