@@ -182,6 +182,37 @@ G.SelfTest = (function () {
       return { pass: letGo > 0 && p.stamina <= 0 && secs > 9 && secs < 13, info: 'let go after ' + secs.toFixed(1) + ' s' };
     });
 
+    // Options > Hold jump to grab: jump at the wall and keep holding jump (never the grab key)
+    const jumpGrabWall = (on) => {
+      const w = mkWorld(wallRoom(), { jumpGrab: on }); const p = mkPlayer(w, 28, 37);
+      sim(w, p, 60, () => ({ right: true, jump: true }), (f, q) => q.state !== 'climb');
+      return { w, p };
+    };
+    T('hold jump to grab: holding jump clings to a wall', () => {
+      const on = jumpGrabWall(true), off = jumpGrabWall(false);
+      if (on.p.state !== 'climb') return { pass: false, info: 'did not grab (off: ' + off.p.state + ')' };
+      sim(on.w, on.p, 30, () => ({ right: true, jump: true }));
+      return { pass: on.p.state === 'climb' && off.p.state !== 'climb', info: 'held on: ' + on.p.state + ', option off: ' + off.p.state };
+    });
+    T('hold jump to grab: letting go of jump lets go', () => {
+      const { w, p } = jumpGrabWall(true);
+      if (p.state !== 'climb') return { pass: false, info: 'did not grab' };
+      sim(w, p, 2, () => ({ right: true }));
+      return { pass: p.state === 'normal', info: p.state };
+    });
+    T('hold jump to grab: a wall jump stays a wall jump', () => {
+      // in the air, touching the wall on the right, a jump press with nothing else held
+      const kick = (keys) => {
+        const w = mkWorld(wallRoom(), { jumpGrab: true }); const p = mkPlayer(w, 28, 20);
+        p.x = 30 * C - p.w; p.vy = 0; p.facing = 1;
+        sim(w, p, 8, () => Object.assign({ jump: true }, keys));
+        return p;
+      };
+      const a = kick({}), b = kick({ grab: true });   // b, with the grab key: a climb jump (the setup works)
+      return { pass: a.vx < 0 && a.stamina === P.STAMINA_MAX && b.stamina < P.STAMINA_MAX,
+        info: 'vx ' + a.vx.toFixed(0) + ', stamina ' + a.stamina.toFixed(0) + ' (grab key: ' + b.stamina.toFixed(0) + ')' };
+    });
+
     T('re-dash after crystal is kept', () => {
       // dash right into a crystal, press dash again right away (during the dash's cooldown):
       // the second dash must still happen

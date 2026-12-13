@@ -51,12 +51,14 @@
 
   // ---------- one-line text box (chat, server address, name), drawn in the game's font ----------
   // The game keeps running underneath; while the box is open every key goes to it.
-  let entry = null;   // { label, value, max, done, ok }
-  G.UI.ask = function (label, value, max, done, ok) {
+  // opts (optional, e.g. the chat's history): { key(ev): true if it used the key, wheel(px), draw(row):
+  // draws above the box, whose top row is row }
+  let entry = null;   // { label, value, max, done, ok, opts }
+  G.UI.ask = function (label, value, max, done, ok, opts) {
     if (entry) closeEntry(false);
     // held: the key that opened the box (e.g. the chat key) may still be down; its auto-repeat
     // must not type into the box
-    entry = { label, value: G.toAscii(value).slice(0, max || 40), max: max || 40, done, ok: ok || 'OK', held: true };
+    entry = { label, value: G.toAscii(value).slice(0, max || 40), max: max || 40, done, ok: ok || 'OK', held: true, opts: opts || {} };
     G.Input.startText(entryKey);
   };
   G.UI.asking = () => !!entry;
@@ -71,6 +73,7 @@
     if (ev.paste != null) { entryInsert(ev.paste); return; }
     if (ev.repeat && entry.held) return;
     entry.held = false;
+    if (entry.opts.key && entry.opts.key(ev)) return;
     if (ev.key === 'Enter' || ev.key === 'Escape') {
       if (!ev.repeat) closeEntry(ev.key === 'Enter');   // a held Enter must not send at once
       return;
@@ -86,6 +89,7 @@
   G.UI.drawOverlay = function () {
     if (!entry) return;
     const r = R(), row = ROWS - 5, w = COLS - 4;
+    if (entry.opts.draw) entry.opts.draw(row);
     r.box(2, row, w, 3, K.accent);
     const label = entry.label + ' ';
     const room = w - 4 - label.length - 1;
@@ -98,6 +102,14 @@
     r.fillCells(col, row + 2, help.length, 1, K.bg);
     r.text(col, row + 2, help, K.textDim);
   };
+  // the mouse wheel goes to a box with opts.wheel (the chat's history)
+  window.addEventListener('DOMContentLoaded', () => {
+    document.getElementById('screen').addEventListener('wheel', (e) => {
+      if (!entry || !entry.opts.wheel) return;
+      e.preventDefault();
+      entry.opts.wheel(e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 600 : 1));   // lines, pages -> pixels
+    }, { passive: false });
+  });
 
   // ---------- generic menu ----------
   class Menu {
@@ -431,6 +443,8 @@
           colorItem('Secondary color', 'dashColor', "Your @ after a dash, dash crystals and the titles."),
           // (the whole screen redraws in the new font at once: G.Render notices the change)
           { label: 'Font', note: "The block font isn't hitbox-accurate.", value: () => S().font, change: (d) => { const f = G.FONTS; S().font = f[(f.indexOf(S().font) + d + f.length) % f.length]; save(); } },
+          // (a playtester's idea; not an assist: it only saves pressing grab)
+          toggle('Hold jump to grab', 'jumpGrab', 'Holding jump in the air also holds grab.'),
         ] },
         { group: 'Display', items: [
           toggle('Show timer', 'showTimer'),
@@ -609,6 +623,7 @@
     if (cur) out.push(cur);
     return out.length ? out : [''];
   }
+  G.UI.wrap = wrap;   // (the chat's history uses it too)
   // the changelog as screen lines; each line is a list of [column offset, text, color]
   function newsLines() {
     const lines = [], list = G.News.list();

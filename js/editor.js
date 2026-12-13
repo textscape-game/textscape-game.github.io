@@ -150,10 +150,14 @@ G.Editor = (function () {
   function deleteRoom() {
     if (E.level.rooms.length <= 1) return flash('A level needs at least one room.', true);
     if (E.delArm > 0) {
-      pushUndo();
+      pushUndo();   // (this also saved the room's tiles)
       E.level.rooms.splice(E.ri, 1);
       E.delArm = 0;
-      switchRoom(Math.min(E.ri, E.level.rooms.length - 1));
+      // not switchRoom(): it first saves the tiles on screen into the current room, which is now the
+      // next one (its tiles would be lost), or none at all when the last room went (a crash)
+      E.ri = Math.min(E.ri, E.level.rooms.length - 1);
+      E.camX = 0; E.camY = 0;
+      loadGrid();
       save();
       flash('Room deleted (Ctrl+Z to undo).');
     } else {

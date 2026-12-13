@@ -130,6 +130,13 @@
       }
       if (world.settings.infStamina) this.stamina = P.STAMINA_MAX;
 
+      // Options > Hold jump to grab: in the air, holding jump holds grab too. Not while the press is
+      // still waiting to be used (jumpBuffer), so a wall jump stays a wall jump, not a climb jump.
+      // (a copy: the shared input stays as it is)
+      if (world.settings.jumpGrab && inp.held.jump && !inp.held.grab && !this.onGround && this.jumpBuffer <= 0) {
+        inp = { held: Object.assign({}, inp.held, { grab: true }), hit: inp.hit };
+      }
+
       const aimX = (inp.held.right ? 1 : 0) - (inp.held.left ? 1 : 0);
       const aimY = (inp.held.down ? 1 : 0) - (inp.held.up ? 1 : 0);
       let mx = aimX;

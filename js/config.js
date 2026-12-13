@@ -181,6 +181,7 @@ G.DEFAULT_SETTINGS = {
   counter: true,      // dashes and grab jumps left (Options > Display > Dash/grab counter)
   counterAt: 'tl',    // where: a corner of the play area (G.COUNTER_SPOTS) or 'above' you, for a moment
   font: 'plain',      // 'plain' (the system's monospace font) or 'block' (js/font.js: pixel letters with a 3D edge)
+  jumpGrab: false,    // Options > Hold jump to grab: in the air, holding jump holds grab too (not an assist)
   speed: 1,           // game speed assist: 0.5 .. 1
   infStamina: false,
   airDashes: 1,       // 1, 2, or 0 = infinite

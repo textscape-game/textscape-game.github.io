@@ -54,6 +54,11 @@ G.Net = (function () {
   const muted = new Set();
   function forgetPlayers() { players.clear(); muted.clear(); }
   const feed = [];                  // recent messages: { text, color, t }
+  // Every message the feed showed (chat, finishes, joins...), whole: { text, color }. The chat box
+  // shows it, to scroll back through. Only in memory: gone when the page reloads, never sent or saved.
+  const log = [];
+  const LOG_MAX = 100, LOG_ROWS = 12, LOG_W = 47;   // messages kept; lines shown; line width
+  let chatOpen = false, logScroll = 0, logWheel = 0;  // logScroll: lines up from the newest
   const received = new Map();       // levels other players sent us: netKey -> level
   const games = { list: [], max: 16, state: 'idle', busy: false, at: -1e9, started: 0, gen: 0 };   // public games
   let sendT = 0, lastSent = '', lastSentT = 0, pendingGo = null, cfg = null;
@@ -631,11 +636,53 @@ G.Net = (function () {
   }
   function chatPrompt() {
     if (status !== 'on' || G.UI.asking()) return;
+    chatOpen = true; logScroll = 0; logWheel = 0;
     G.UI.ask('Say:', '', 100, (line) => {
+      chatOpen = false;
       if (!line || status !== 'on') return;
       send({ t: 'chat', m: line });
       say(conf().name + ': ' + line, myColor(), 10);
-    }, 'send');
+    }, 'send', { key: logKey, wheel: logWheelBy, draw: drawLog });
+  }
+  // ---------- the history above the chat box: scrolled with the arrows, Page Up/Down, Home/End, the wheel ----------
+  // one message as lines LOG_W wide; the lines after the first are indented, as in the feed
+  function msgLines(text) {
+    const l = G.UI.wrap(text, LOG_W);
+    return l.length < 2 ? l : [l[0], ...G.UI.wrap(l.slice(1).join(' '), LOG_W - 2).map(x => '  ' + x)];
+  }
+  function logLines() {
+    const out = [];
+    for (const m of log) for (const t of msgLines(m.text)) out.push({ text: t, color: m.color });
+    return out;
+  }
+  const logMax = () => Math.max(0, logLines().length - LOG_ROWS);
+  function logBy(d) { logScroll = G.clamp(logScroll + d, 0, logMax()); }
+  function logKey(ev) {
+    const page = LOG_ROWS - 1;
+    const d = { ArrowUp: 1, ArrowDown: -1, PageUp: page, PageDown: -page, Home: 1e6, End: -1e6 }[ev.code];
+    if (!d) return false;
+    logBy(d);
+    return true;
+  }
+  function logWheelBy(px) {   // 33 px a line (a mouse notch: 3 lines); up goes back in time
+    logWheel = Math.sign(logWheel) === Math.sign(px) ? logWheel + px : px;
+    const n = Math.trunc(logWheel / 33);
+    if (n) { logBy(-n); logWheel -= n * 33; }
+  }
+  // above the chat box (its top row is boxRow), as wide as it; grows up to LOG_ROWS lines
+  function drawLog(boxRow) {
+    const lines = logLines();
+    if (!lines.length) return;
+    const R = G.Render, n = Math.min(LOG_ROWS, lines.length), w = CFG.VIEW_COLS - 4;
+    logScroll = G.clamp(logScroll, 0, lines.length - n);
+    const top = boxRow - n - 2, first = lines.length - n - logScroll;
+    R.box(2, top, w, n + 2, K.textDim);
+    for (let i = 0; i < n; i++) R.text(4, top + 1 + i, lines[first + i].text, lines[first + i].color);
+    if (first > 0) R.text(w, top + 1, '^', K.textDim);
+    if (logScroll > 0) R.text(w, top + n, 'v', K.textDim);
+    const cap = lines.length > n ? ' chat   Up/Down scroll ' : ' chat ';
+    R.fillCells(4, top, cap.length, 1, K.bg);
+    R.text(4, top, cap, K.textDim);
   }
   function where(p) {
     if (!p.lv) return 'in the menus';
@@ -690,6 +737,10 @@ G.Net = (function () {
   // ---------- drawing ----------
   function say(text, color, secs) {
     text = cleanText(text, 200);
+    if (!text) return;
+    log.push({ text, color: color || K.text });
+    if (log.length > LOG_MAX) log.shift();
+    if (chatOpen && logScroll > 0) logScroll += msgLines(text).length;   // scrolled back: the view stays put
     const W = 52;
     while (text) {
       let cut = text.length <= W ? text.length : text.lastIndexOf(' ', W);
@@ -712,7 +763,7 @@ G.Net = (function () {
   // in a level: messages on the left, a small tag at the bottom right (room code, players, chat key)
   function drawHud() {
     const R = G.Render;
-    drawFeed(0, CFG.VIEW_TOP + 4);
+    if (!chatOpen) drawFeed(0, CFG.VIEW_TOP + 4);   // (with the chat box open, its history shows them)
     if (status !== 'on' && status !== 'reconnecting') return;
     const chat = G.Binds.get().chat.length ? '  ' + G.Binds.first('chat') + ' chat' : '';
     const tag = status === 'on' ? room.code + '  ' + (players.size + 1) + ' online' + chat : 'reconnecting...';
@@ -753,6 +804,7 @@ G.Net = (function () {
     get players() { return Array.from(players.values()); },
     get id() { return myId; },
     get feed() { return feed.map(f => f.text); },
+    get log() { return log.map(m => m.text); },
   };
 })();
 
