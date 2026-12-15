@@ -225,7 +225,7 @@ G.Editor = (function () {
       const w = Math.max(COLS, ...rows.map(x => x.length));
       if (w > MAX_W) throw new Error('room ' + (i + 1) + ' is too wide');
       while (rows.length < VROWS) rows.push('');
-      const map = rows.map(x => x.padEnd(w, ' ').split('').map(c => (G.isLegend(c) ? c : ' ')).join(''));
+      const map = rows.map(x => x.padEnd(w, ' ').split('').map(c => (c === 'D' ? '#' : G.isLegend(c) ? c : ' ')).join(''));   // (D: the built-in levels' sealed door)
       const out = { name: String(r.name || '').slice(0, 40), map };
       if (r.bottomExit) out.bottomExit = true;
       if (Array.isArray(r.hint)) out.hint = r.hint.slice(0, 2).map(h => String(h).replace(/[^\x20-\x7e]/g, '').slice(0, 60));
@@ -246,10 +246,12 @@ G.Editor = (function () {
     });
   }
   function copyJs() {
-    const text = 'G.TEST_LEVELS.push(' + JSON.stringify(plainLevel(), null, 2) + ');\n';
-    const fallback = () => G.UI.showModal('Copy this text (Ctrl+C), then paste it at the end of js/levels/test.js:', text);
+    // as a community level (js/levels/community.js explains the fields)
+    const lv = plainLevel(), id = lv.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'level';
+    const text = 'G.COMMUNITY_LEVELS.push(' + JSON.stringify(Object.assign({ id, author: '' }, lv), null, 2) + ');\n';
+    const fallback = () => G.UI.showModal('Copy this text (Ctrl+C), then paste it at the end of js/levels/community.js:', text);
     if (navigator.clipboard && window.isSecureContext) {
-      navigator.clipboard.writeText(text).then(() => flash('Copied as JS. Paste it at the end of js/levels/test.js.'), fallback);
+      navigator.clipboard.writeText(text).then(() => flash('Copied as JS. Paste it at the end of js/levels/community.js.'), fallback);
     } else {
       fallback();
     }

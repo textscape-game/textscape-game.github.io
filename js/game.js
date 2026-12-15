@@ -29,11 +29,15 @@ G.Play = (function () {
       },
       secure(id) {
         S.run.secured.add(id);
-        if (!S.fromEditor) G.Progress.update(S.key, (pr) => { if (!pr.collected.includes(id)) pr.collected.push(id); });
+        if (S.fromEditor || S.run.assisted) return;   // (with assists it counts for this run only)
+        G.Progress.update(S.key, (pr) => { if (!pr.collected.includes(id)) pr.collected.push(id); });
+        if (S.room.door && builtin() && G.Levels.secret().ready) S.room.door.unseal(w);   // the last one was in this very room
       },
     };
     return w;
   }
+
+  const builtin = () => typeof S.key === 'string' && S.key.startsWith('b:');
 
   // arg: { level, key, startRoom, fromEditor, spawnAt: {cx, cy}, netKey }
   function enter(arg) {
@@ -77,7 +81,10 @@ G.Play = (function () {
   function loadRoom(i) {
     S.roomIndex = i;
     if (S.checkpoint && S.checkpoint.ri !== i) S.checkpoint = null;   // it only lasts while you're in its room
-    const room = G.Level.build(S.level.rooms[i], { roomIndex: i, taken: S.run.secured, ghost: S.ghost });
+    const room = G.Level.build(S.level.rooms[i], {
+      roomIndex: i, taken: S.run.secured, ghost: S.ghost,
+      doorOpen: builtin() && G.Levels.secret().ready,   // (level 20's sealed door)
+    });
     const cp = S.checkpoint;
     if (cp) for (const o of room.objects) if (o.type === 'checkpoint' && o.cx === cp.cx && o.cy === cp.cy) o.on = true;
     const sp = cp || ((S.spawnAt && i === S.spawnRoom) ? S.spawnAt : room.spawn);
@@ -128,7 +135,7 @@ G.Play = (function () {
     if (S.trans) {
       S.trans.t += dt / S.trans.dur;
       if (S.trans.type === 'wipe' && !S.trans.midDone && S.trans.t >= 0.5) { S.trans.midDone = true; S.trans.mid(); }
-      if (S.trans.t >= 1) S.trans = null;
+      if (S.trans && S.trans.t >= 1) S.trans = null;   // (mid() can start another level: the secret door)
       S.fx.update(dt);
       return;
     }
@@ -162,7 +169,7 @@ G.Play = (function () {
   function checkBounds() {
     const p = S.player, r = S.room;
     if (p.y > r.ph) {
-      if (r.bottomExit) return exitRoom(0, 1);
+      if (r.bottomExit || hiddenExit(0, 1)) return exitRoom(0, 1);
       if (G.Settings.invincible) {
         p.y = r.ph - p.h; p.remY = 0; p.vy = -330; p.state = 'normal'; p.refillDash(S.world);
         return;
@@ -178,12 +185,28 @@ G.Play = (function () {
 
   function exitRoom(dx, dy) {
     for (const o of S.room.objects) if (o.type === 'collectible' && o.state === 'follow') o.secure(S.world);
+    if (hiddenExit(dx, dy)) return findGauntlet();
     const next = S.roomIndex + 1;
     if (next >= S.level.rooms.length) return finishLevel();
     const old = { room: S.room, player: S.player, camX: S.camX, camY: S.camY };
     loadRoom(next);
     showCard();
     S.trans = { type: 'slide', t: 0, dur: 0.4, dx, dy, old };
+  }
+
+  // A room's hidden way out, e.g. secret: { edge: 'bottom', from: 40, to: 44 } (cells along that edge):
+  // behind level 20's sealed door, and it leads to the secret level.
+  function hiddenExit(dx, dy) {
+    const h = S.room.def.secret, p = S.player;
+    if (!h || !builtin() || !G.SECRET_LEVEL) return false;
+    if (h.edge !== (dx < 0 ? 'left' : dx > 0 ? 'right' : dy < 0 ? 'top' : 'bottom')) return false;
+    const at = Math.floor((dx ? p.y + p.h / 2 : p.x + p.w / 2) / C);
+    return at >= h.from && at <= h.to;
+  }
+  function findGauntlet() {
+    G.Levels.open();
+    S.done = true;
+    startWipe(() => enter({ level: G.SECRET_LEVEL, key: G.Levels.key(G.SECRET_LEVEL), startRoom: 0 }));
   }
 
   function startWipe(mid) {
@@ -201,12 +224,16 @@ G.Play = (function () {
       return;
     }
     if (G.Net) G.Net.event({ k: 'finish', ln: res.name, time: res.time, deaths: res.deaths, assisted: res.assisted || res.midStart });
+    const own = G.Levels.byKey(S.key), i = own ? G.TEST_LEVELS.indexOf(own) : -1;
+    if (own) res.name = i >= 0 || G.Levels.isSecret(own) ? G.Levels.title(own) : own.name;
+    const nextLv = i >= 0 ? G.TEST_LEVELS[i + 1] : null, wasOpen = !nextLv || G.Levels.unlocked(i + 1);
     G.Progress.update(S.key, (pr) => {
       pr.cleared = true;
       if (!res.assisted && !res.midStart && (pr.best == null || res.time < pr.best)) { pr.best = res.time; res.newBest = true; }
       res.best = pr.best;
-      res.everGot = pr.collected.length;
+      res.everGot = G.Level.countCollected(S.level, pr);
     });
+    if (!wasOpen && G.Levels.unlocked(i + 1)) res.opened = G.Levels.title(nextLv);   // the stats screen names the level this run unlocked
     res.unlocked = G.Cosmetics.check();   // achievements this run earned: the stats screen names their cosmetics
     G.Game.setScene('stats', res);
   }
@@ -307,7 +334,8 @@ G.Play = (function () {
     let right = 'deaths ' + S.run.deaths;
     if (S.run.total) right += '  * ' + S.run.secured.size + '/' + S.run.total;
     if (G.Settings.showTimer) right += '  ' + G.fmtTime(S.run.time);
-    let left = (S.fromEditor ? 'TEST ' : '') + S.level.name;
+    const own = !S.fromEditor && G.Levels.byKey(S.key) === S.level;   // (the game's own levels show their number)
+    let left = (S.fromEditor ? 'TEST ' : '') + (own ? G.Levels.title(S.level) : S.level.name);
     const n = S.level.rooms.length;
     if (n > 1) left += '  room ' + (S.roomIndex + 1) + '/' + n;
     const maxLeft = cols - right.length - 4;
@@ -410,7 +438,7 @@ G.Game = (function () {
     G.Binds.load();
     G.Render.init(document.getElementById('screen'));
     G.builtinProblems = [];
-    G.TEST_LEVELS.forEach((lv) => {
+    [].concat(G.TEST_LEVELS, G.SECRET_LEVEL || [], G.COMMUNITY_LEVELS || []).forEach((lv) => {
       const v = G.Level.validateLevel(lv);
       G.builtinProblems.push(...v.errors);
     });
@@ -422,11 +450,12 @@ G.Game = (function () {
       setScene('selftest');
     } else if (q.has('room') && !q.has('level') && scenes.multi) {
       setScene('multi', { back: 'title', join: q.get('room'), on: q.get('on') || '' });   // an invite link: join that game (on: which server)
-    } else if (q.has('level')) {
-      const li = G.clamp(parseInt(q.get('level'), 10) || 0, 0, G.TEST_LEVELS.length - 1);
-      const lv = G.TEST_LEVELS[li];
+    } else if (q.has('level') && G.devLocal()) {   // (testing, on local pages only: on the website it would skip the locks)
+      const all = [].concat(G.TEST_LEVELS, G.SECRET_LEVEL || []);
+      const li = G.clamp(parseInt(q.get('level'), 10) || 0, 0, all.length - 1);
+      const lv = all[li];
       const ri = G.clamp(parseInt(q.get('room'), 10) || 0, 0, lv.rooms.length - 1);
-      setScene('play', { level: lv, key: 'b:' + lv.name, startRoom: ri });
+      setScene('play', { level: lv, key: G.Levels.key(lv), startRoom: ri });
     } else if (q.has('scene')) {
       const s = q.get('scene');
       if (s === 'editor') {

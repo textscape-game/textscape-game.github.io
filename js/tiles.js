@@ -20,6 +20,7 @@
     '@': { name: 'spawn', get color() { return K.accent; } },     // the player's primary color
     'F': { name: 'checkpoint', color: K.checkpoint },               // a flag: respawn here (this room)
     'X': { name: 'death square', color: K.spike, glyph: '#' },      // kills from every side
+    'D': { name: 'sealed door', color: K.door, glyph: '|' },        // built-in levels only (level 20's secret): the editor turns it into a wall
   };
 
   // The editor's tile groups: a number key opens a group, a second number picks a tile in it

@@ -262,7 +262,7 @@
     const pr = G.Progress.get(key);
     const total = G.Level.countCollectibles(level);
     let s = pr.best != null ? G.fmtTime(pr.best) : (pr.cleared ? 'cleared ' : '--:--.--');
-    if (total) s += '  *' + (pr.collected || []).length + '/' + total;
+    if (total) s += '  *' + G.Level.countCollected(level, pr) + '/' + total;
     else s += '      ';
     return s;
   }
@@ -312,29 +312,65 @@
   };
 
   // ---------- level select (mode: play | edit) ----------
+  // Playing: pages, switched with left/right: the main levels 10 at a time (and The Gauntlet once it
+  // has been found), Community, Your levels. Editing: one list.
+  // arg: { mode, page (0-based), at: a level's key to select, next: true (or the next one to beat) }
+  const COPY_NOTE = 'Editing a copy. The original level is unchanged.';
+  function pageList() {
+    const L = G.Levels, start = (lv, key) => G.Game.setScene('play', { level: lv, key, startRoom: 0 });
+    const main = G.TEST_LEVELS, pages = [];
+    const foot = () => { const s = L.secret(); return 'beaten ' + s.beaten + '/' + s.levels + '   * ' + s.stars + '/' + s.allStars; };
+    const row = (lv) => {
+      const open = L.allowed(lv), i = main.indexOf(lv), key = L.key(lv);
+      return open
+        ? { label: L.title(lv), key, info: () => levelInfo(key, lv), action: () => start(lv, key) }
+        : { label: L.title(lv), key, dim: true, info: () => 'locked', action: () => select.flash('Beat ' + main[i - 1].name + ' without assists first.') };
+    };
+    for (let a = 0; a < main.length; a += L.PAGE) {
+      const part = main.slice(a, a + L.PAGE), last = a + L.PAGE >= main.length;
+      pages.push({ name: 'Levels ' + (a + 1) + '-' + (a + part.length), foot, items: () => {
+        const out = part.map(row);
+        if (last && L.gauntletVisible()) out.push({ header: true, label: '' }, row(G.SECRET_LEVEL));
+        return out;
+      } });
+    }
+    pages.push({ name: 'Community', items: () => {
+      const list = G.COMMUNITY_LEVELS || [];
+      if (!list.length) return [{ header: true, label: 'No community levels yet.' }];
+      return list.map((lv) => ({ label: lv.name + (lv.author ? '  by ' + lv.author : ''), key: L.communityKey(lv), info: () => levelInfo(L.communityKey(lv), lv), action: () => start(lv, L.communityKey(lv)) }));
+    } });
+    pages.push({ name: 'Your levels', items: () => {
+      const list = G.Custom.list();
+      if (!list.length) return [{ header: true, label: 'Nothing here yet: make one in the level editor.' }];
+      return list.map((lv) => ({ label: lv.name, id: lv.id, key: 'c:' + lv.id, info: () => levelInfo('c:' + lv.id, lv), action: () => select.playCustom(lv) }));
+    } });
+    return pages;
+  }
+
   const select = {
     enter(arg) {
       this.mode = arg.mode || this.mode || 'play';
       this.msg = ''; this.msgT = 0; this.delArm = null;
-      this.build(arg.selectId);
+      this.pages = this.mode === 'play' ? pageList() : [];
+      this.page = 0;
+      if (this.mode === 'play') {
+        const next = G.Levels.next();
+        let at = arg.at || null;
+        if (next && (!at || (arg.next && G.Levels.byKey(at) && at.startsWith('b:')))) at = G.Levels.key(next);
+        if (arg.page != null) { this.page = G.clamp(arg.page, 0, this.pages.length - 1); at = null; }
+        else {
+          const i = this.pages.findIndex(p => p.items().some(it => it.key && it.key === at));
+          if (i >= 0) this.page = i; else at = null;
+        }
+        this.build(at);
+      } else this.build(arg.selectId);
     },
+    // selectId: a custom level's id or any level's key
     build(selectId) {
       const items = [];
       const custom = G.Custom.list();
       if (this.mode === 'play') {
-        items.push({ header: true, label: 'test levels' });
-        G.TEST_LEVELS.forEach((lv) => items.push({
-          label: lv.name, info: () => levelInfo('b:' + lv.name, lv),
-          action: () => G.Game.setScene('play', { level: lv, key: 'b:' + lv.name, startRoom: 0 }),
-        }));
-        if (custom.length) {
-          items.push({ header: true, label: '' });
-          items.push({ header: true, label: 'your levels' });
-          custom.forEach((lv) => items.push({
-            label: lv.name, id: lv.id, info: () => levelInfo('c:' + lv.id, lv),
-            action: () => this.playCustom(lv),
-          }));
-        }
+        items.push(...this.pages[this.page].items(this));
       } else {
         items.push({ label: '[+] new empty level', action: () => { const l = G.Custom.create(null, 'Level ' + (G.Custom.list().length + 1)); G.Game.setScene('editor', { levelId: l.id, roomIdx: 0 }); } });
         if (custom.length) {
@@ -345,19 +381,26 @@
             action: () => G.Game.setScene('editor', { levelId: lv.id, roomIdx: 0 }),
           }));
         }
+        // copies only of levels you can already play
+        const own = G.TEST_LEVELS.concat(G.SECRET_LEVEL || []).filter(lv => G.Levels.allowed(lv)).concat(G.COMMUNITY_LEVELS || []);
         items.push({ header: true, label: '' });
-        items.push({ header: true, label: 'edit a copy of a test level' });
-        G.TEST_LEVELS.forEach((lv) => items.push({
+        items.push({ header: true, label: "edit a copy of one of the game's levels" });
+        own.forEach((lv) => items.push({
           label: 'copy: ' + lv.name, dim: true,
-          action: () => { const l = G.Custom.create(lv, lv.name + ' (copy)'); G.Game.setScene('editor', { levelId: l.id, roomIdx: 0, msg: 'Editing a copy. The original test level is unchanged.' }); },
+          action: () => { const l = G.Custom.create(lv, lv.name + ' (copy)'); G.Game.setScene('editor', { levelId: l.id, roomIdx: 0, msg: COPY_NOTE }); },
         }));
       }
       this.menu = new Menu(items);
       if (selectId) {
-        const i = items.findIndex(it => it.id === selectId);
+        const i = items.findIndex(it => it.id === selectId || it.key === selectId);
         if (i >= 0) this.menu.sel = i;
       }
       this.scroll = 0;
+    },
+    turn(d) {
+      this.page = (this.page + d + this.pages.length) % this.pages.length;
+      this.delArm = null; this.msgT = 0;
+      this.build();
     },
     playCustom(lv) {
       const v = G.Level.validateLevel(lv);
@@ -388,11 +431,20 @@
           this.delArm = null;
         }
       }
+      if (this.mode === 'play' && (inp.rep.mLeft || inp.rep.mRight)) { this.turn(inp.rep.mRight ? 1 : -1); return; }
       this.menu.update();
     },
     draw() {
-      R().titleCenter(1, this.mode === 'play' ? 'CHOOSE A LEVEL' : 'LEVEL EDITOR');
-      const top = 3, visible = 18, items = this.menu.items;
+      const play = this.mode === 'play';
+      R().titleCenter(1, play ? 'CHOOSE A LEVEL' : 'LEVEL EDITOR');
+      const top = play ? 6 : 3, visible = play ? 13 : 18, items = this.menu.items;
+      if (play) {
+        const pg = this.pages[this.page], w = 19, col = Math.floor((COLS - w) / 2);   // (the arrows stay put)
+        R().text(col - 3, 3, '<', K.accent); R().text(col + w + 2, 3, '>', K.accent);
+        R().textCenter(3, pg.name, K.accent2);
+        this.pages.forEach((q, i) => R().text(Math.floor(COLS / 2) - this.pages.length + i * 2, 4, i === this.page ? 'o' : '.', i === this.page ? K.accent : K.textDim));
+        if (pg.foot) R().textCenter(ROWS - 4, pg.foot(), K.textDim);
+      }
       if (this.menu.sel < this.scroll) this.scroll = this.menu.sel;
       if (this.menu.sel >= this.scroll + visible) this.scroll = this.menu.sel - visible + 1;
       if (this.menu.sel <= 1) this.scroll = 0;
@@ -407,7 +459,7 @@
       }
       if (this.scroll > 0) R().text(COLS - 3, top, '^', K.textDim);
       if (this.scroll + visible < items.length) R().text(COLS - 3, top + visible - 1, 'v', K.textDim);
-      const hint = this.msgT > 0 ? this.msg : (this.mode === 'play' ? 'Enter play   Esc back' : 'Enter edit   Esc back');
+      const hint = this.msgT > 0 ? this.msg : (play ? 'Enter play   left/right page   Esc back' : 'Enter edit   Esc back');
       R().textCenter(ROWS - 2, hint.slice(0, COLS), this.msgT > 0 ? K.warn : K.textDim);
     },
   };
@@ -444,6 +496,9 @@
           { label: 'Counter position', note: 'Above you: for a moment after a dash or grab jump.', dim: () => !S().counter,
             value: () => G.COUNTER_SPOTS[S().counterAt],
             change: (d) => { S().counterAt = spots[(spots.indexOf(S().counterAt) + d + spots.length) % spots.length]; save(); } },
+          { label: 'Other players', note: 'Online: how solid other players look.',
+            value: () => Math.round(S().othersAlpha * 100) + '%',
+            change: (d) => { S().othersAlpha = G.clamp(Math.round((S().othersAlpha + d * 0.1) * 10) / 10, 0.1, 1); save(); } },
         ] },
         { group: 'Assist', note: 'Runs using these are marked: no best time.', items: [
           { label: 'Game speed', value: () => Math.round(S().speed * 100) + '%', change: (d) => { S().speed = G.clamp(Math.round((S().speed + d * 0.1) * 10) / 10, 0.5, 1); save(); } },
@@ -521,10 +576,10 @@
             G.Game.setScene('editor', { levelId: key.slice(2), roomIdx: st.roomIndex });
           } else {
             const l = G.Custom.create(st.level, st.level.name + ' (copy)');
-            G.Game.setScene('editor', { levelId: l.id, roomIdx: st.roomIndex, msg: 'Editing a copy. The original test level is unchanged.' });
+            G.Game.setScene('editor', { levelId: l.id, roomIdx: st.roomIndex, msg: COPY_NOTE });
           }
         } },
-        { label: 'Quit to level select', action: () => G.Game.setScene('select', { mode: 'play' }) },
+        { label: 'Quit to level select', action: () => G.Game.setScene('select', { mode: 'play', at: st.key }) },
       ]);
     },
     update() {
@@ -679,7 +734,7 @@
     enter(res) { this.res = res; this.t = 0; },
     update() {
       this.t += CFG.DT;
-      if (this.t > 0.4 && (I().hit.confirm || I().hit.back)) G.Game.setScene('select', { mode: 'play' });
+      if (this.t > 0.4 && (I().hit.confirm || I().hit.back)) G.Game.setScene('select', { mode: 'play', at: this.res.key, next: true });
     },
     draw() {
       const r = this.res;
@@ -692,8 +747,9 @@
         ['deaths', String(r.deaths)],
       ];
       if (r.total) lines.push(['collected', r.got + '/' + r.total + '  (' + r.everGot + ' ever)']);
-      lines.forEach(([a, b], i) => { R().text(13, 8 + i * 2, a, K.textDim); R().text(27, 8 + i * 2, b.slice(0, 18), K.text); });
-      if (r.assisted) R().textCenter(16, 'assist used: best time not recorded', K.warn);
+      lines.forEach(([a, b], i) => { R().text(13, 8 + i * 2, a, K.textDim); R().text(25, 8 + i * 2, b.slice(0, 19), K.text); });
+      if (r.opened) R().textCenter(15, 'Unlocked: ' + r.opened, K.good);
+      if (r.assisted) R().textCenter(16, 'assist used: nothing recorded', K.warn);
       else if (r.midStart) R().textCenter(16, 'started mid-level: best time not recorded', K.warn);
       else if (r.unlocked && r.unlocked.length) {   // achievements earned by this run (js/cosmetics.js)
         const s = 'New: ' + r.unlocked.map(c => c.name).join(', ') + '! Equip in Cosmetics.';

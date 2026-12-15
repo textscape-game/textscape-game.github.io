@@ -470,7 +470,7 @@ G.Net = (function () {
     if (p.known && lv && lv !== p.lv && !muted.has(p.id) && now() - p.noticeT > 3) {
       p.noticeT = now();
       const mine = inLevel() && G.Play.state.netKey === lv;
-      say(p.name + (mine ? ' joined your level' : ' is playing ' + (cleanText(m.ln, 26) || 'a level')), mine ? K.good : K.textDim);
+      say(p.name + (mine ? ' joined your level' : ' is playing ' + (hiddenLevel(lv) ? 'somewhere secret' : cleanText(m.ln, 26) || 'a level')), mine ? K.good : K.textDim);
     }
     p.known = true;
     if (p.lv !== lv || p.r !== rm) { p.snaps = []; p.rx = null; p.fxq = []; }
@@ -555,10 +555,11 @@ G.Net = (function () {
   const isMuted = (p) => muted.has(p.id);
 
   // ---------- what we send ----------
-  // Levels are matched by content: built-in ones by name, others by a hash of their maps,
+  // Levels are matched by content: the game's own by their id (b: main ones, u: community ones),
+  // others by a hash of their maps,
   // so two players with the same custom level see each other in it.
   function levelKey(level, key) {
-    if (key && key.startsWith('b:')) return key;
+    if (key && /^[bu]:/.test(key)) return key;
     const s = JSON.stringify((level.rooms || []).map(r => r.map));
     let h = 0x811c9dc5;
     for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
@@ -646,7 +647,7 @@ G.Net = (function () {
   function onEvent(m) {
     const p = players.get(m.id);
     if (!p || m.k !== 'finish') return;
-    say(p.name + ' finished ' + cleanText(m.ln, 26) + ' in ' + G.fmtTime(+m.time) + (m.assisted ? ' (assist)' : ''), p.color, 8);
+    say(p.name + ' finished ' + (hiddenLevel(p.lv) ? 'something secret' : cleanText(m.ln, 26)) + ' in ' + G.fmtTime(+m.time) + (m.assisted ? ' (assist)' : ''), p.color, 8);
   }
   function chatPrompt() {
     if (status !== 'on' || G.UI.asking()) return;
@@ -700,16 +701,23 @@ G.Net = (function () {
   }
   function where(p) {
     if (!p.lv) return 'in the menus';
+    if (hiddenLevel(p.lv)) return 'somewhere secret';
     return (p.ln || 'a level') + ' - ' + (p.rn || 'room ' + (p.r + 1));
   }
+  // (The Gauntlet's name isn't given away to someone who hasn't found it)
+  const hiddenLevel = (lv) => { const l = G.Levels.byKey(lv); return G.Levels.isSecret(l) && !G.Levels.gauntletVisible(); };
   function play(level, key, netKey, rm) {
     G.Game.setScene('play', { level, key, netKey, startRoom: G.clamp(rm, 0, level.rooms.length - 1) });
   }
   // Start playing in the level and room where player p is.
   function goTo(p) {
     if (!p.lv) { say(p.name + ' is in the menus right now', K.textDim); return; }
-    const builtin = G.TEST_LEVELS.find(l => 'b:' + l.name === p.lv);
-    if (builtin) return play(builtin, p.lv, p.lv, p.r);
+    const own = G.Levels.byKey(p.lv);
+    if (own) {
+      if (!G.Levels.allowed(own)) { say(p.name + " is in a level you haven't unlocked", K.warn); return; }
+      return play(own, p.lv, p.lv, p.r);
+    }
+    if (p.lv.startsWith('b:')) { say(p.name + ' is in a level this version of the game does not have', K.warn); return; }
     const mine = G.Custom.list().find(l => levelKey(l, 'c:' + l.id) === p.lv);
     if (mine) return play(mine, 'c:' + mine.id, p.lv, p.r);
     if (received.has(p.lv)) return play(received.get(p.lv), 'm:' + p.lv, p.lv, p.r);
@@ -720,6 +728,8 @@ G.Net = (function () {
   function onLevelRequest(m) {
     const S = G.Play.state;
     const reply = { t: 'lvdata', to: m.id | 0, lv: m.lv };
+    // the main levels are in everyone's game: never sent (that would skip their locks)
+    if (typeof m.lv !== 'string' || m.lv.startsWith('b:')) { reply.err = 'not a shared level'; send(reply); return; }
     if (!S.level || S.netKey !== m.lv) { reply.err = 'they moved on'; send(reply); return; }
     reply.level = {
       name: S.level.name,

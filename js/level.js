@@ -50,7 +50,8 @@ G.Level = (function () {
     return { errors, warnings };
   }
 
-  // opts: { roomIndex, taken: Set of collectible ids already secured this run, ghost: Set of ids collected before }
+  // opts: { roomIndex, taken: Set of collectible ids already secured this run, ghost: Set of ids
+  // collected before, doorOpen: the sealed door (D, level 20) is open }
   function build(def, opts) {
     opts = opts || {};
     const map = def.map || [];
@@ -61,7 +62,7 @@ G.Level = (function () {
       def, name: def.name || '', w, h, pw: w * C, ph: h * C,
       bottomExit: !!def.bottomExit, grid: [], spawn: null, objects: [],
     };
-    const crumbleCells = [];
+    const crumbleCells = [], doorCells = [];
     for (let y = 0; y < h; y++) {
       const src = map[y] || '';
       const row = new Array(w);
@@ -96,6 +97,10 @@ G.Level = (function () {
           case '%':
             crumbleCells.push([x, y]);
             break;
+          case 'D':                           // solid while sealed, nothing once open
+            doorCells.push([x, y]);
+            if (opts.doorOpen) ch = ' ';
+            break;
         }
         row[x] = ch;
       }
@@ -117,6 +122,15 @@ G.Level = (function () {
         }
       }
       room.objects.unshift(G.Objects.crumble(cells));
+    }
+    if (doorCells.length) {
+      // its label goes below it, where the shaft it closes opens up; a door in the floor has it above
+      const x0 = Math.min(...doorCells.map(c => c[0])), x1 = Math.max(...doorCells.map(c => c[0]));
+      const floor = def.secret && def.secret.edge === 'bottom', rows = doorCells.map(c => c[1]);
+      let ly = floor ? Math.min(...rows) - 3 : Math.max(...rows) + 1;   // (the label's row)
+      while (!floor && ly < h - 2 && (room.grid[ly][x0 - 1] !== ' ' || room.grid[ly][x1 + 1] !== ' ')) ly++;
+      room.door = G.Objects.door(doorCells, !!opts.doorOpen, ly - 0.5);
+      room.objects.push(room.door);
     }
     if (!room.spawn) room.spawn = { cx: 2, cy: Math.max(0, h - 3) };
     room.exits = findExits(room);
@@ -150,10 +164,19 @@ G.Level = (function () {
     return { x: cx * C + Math.floor((C - P.W) / 2), y: cy * C + C - P.H };
   }
 
-  function countCollectibles(level) {
-    let n = 0;
-    for (const r of level.rooms || []) for (const row of r.map || []) for (const ch of row) if (ch === '*') n++;
-    return n;
+  // the ids (room:column:row) of a level's collectibles
+  function collectibleIds(level) {
+    const out = [];
+    (level.rooms || []).forEach((r, i) => (r.map || []).forEach((row, y) => {
+      for (let x = 0; x < row.length; x++) if (row[x] === '*') out.push(i + ':' + x + ':' + y);
+    }));
+    return out;
+  }
+  const countCollectibles = (level) => collectibleIds(level).length;
+  // how many of them are in saved progress (ids of collectibles that are no longer there don't count)
+  function countCollected(level, progress) {
+    const have = new Set((progress && progress.collected) || []);
+    return collectibleIds(level).filter(id => have.has(id)).length;
   }
 
   function emptyRoomDef(name) {
@@ -171,7 +194,62 @@ G.Level = (function () {
     return { name: name || '', map };
   }
 
-  return { tile, validateRoom, validateLevel, build, findExits, spawnPos, countCollectibles, emptyRoomDef };
+  return { tile, validateRoom, validateLevel, build, findExits, spawnPos, collectibleIds, countCollectibles, countCollected, emptyRoomDef };
+})();
+
+// The game's own levels: their keys (progress, multiplayer), what is unlocked, the secret level.
+//   G.TEST_LEVELS       the main levels (js/levels/main.js): { id, name, rooms }
+//   G.SECRET_LEVEL      The Gauntlet (same file)
+//   G.COMMUNITY_LEVELS  players' levels that come with the game (js/levels/community.js)
+// "Beaten" always means a best time: a run without assists, started in the first room.
+G.Levels = (function () {
+  const PAGE = 10;                                    // levels on a page of the level select
+  const main = () => G.TEST_LEVELS || [];
+  const community = () => G.COMMUNITY_LEVELS || [];
+  const secretLevel = () => G.SECRET_LEVEL || null;
+  // Progress is kept under the id, so a level can be renamed (a level reworked a lot gets a new id).
+  const key = (lv) => 'b:' + lv.id;
+  const communityKey = (lv) => 'u:' + lv.id;
+  const isSecret = (lv) => !!lv && lv === secretLevel();
+  const beaten = (lv) => G.Progress.get(key(lv)).best != null;
+  // a main level opens once the one before it is beaten
+  const unlocked = (i) => i <= 0 || beaten(main()[i - 1]) || beaten(main()[i]);
+  const gauntletVisible = () => !!secretLevel() && (!!G.Progress.get(key(secretLevel())).opened || beaten(secretLevel()));
+  const allowed = (lv) => (isSecret(lv) ? gauntletVisible() : main().includes(lv) ? unlocked(main().indexOf(lv)) : true);
+  // "3. Walls", "21. The Gauntlet"
+  function title(lv) {
+    const i = isSecret(lv) ? main().length : main().indexOf(lv);
+    return (i >= 0 ? (i + 1) + '. ' : '') + lv.name;
+  }
+  // The sealed door in the last level opens when every main level is beaten and every collectible
+  // in them is found. It stays open after that.
+  function secret() {
+    const list = main();
+    const r = { beaten: 0, levels: list.length, stars: 0, allStars: 0, opened: gauntletVisible() };
+    for (const lv of list) {
+      const pr = G.Progress.get(key(lv));
+      if (pr.best != null) r.beaten++;
+      r.stars += G.Level.countCollected(lv, pr);
+      r.allStars += G.Level.countCollectibles(lv);
+    }
+    r.ready = r.opened || (r.beaten >= r.levels && r.stars >= r.allStars);
+    return r;
+  }
+  function open() { if (secretLevel()) G.Progress.update(key(secretLevel()), (pr) => { pr.opened = true; }); }
+  // the first main level that is open and not beaten yet (then The Gauntlet, once found), or null
+  function next() {
+    const lv = main().find((l, i) => unlocked(i) && !beaten(l));
+    if (lv) return lv;
+    return gauntletVisible() && !beaten(secretLevel()) ? secretLevel() : null;
+  }
+  // any of the game's levels by its key, or null
+  function byKey(k) {
+    if (typeof k !== 'string') return null;
+    const s = secretLevel();
+    return main().find(l => key(l) === k) || (s && key(s) === k ? s : null) || community().find(l => communityKey(l) === k) || null;
+  }
+  const keyOf = (lv) => (community().includes(lv) ? communityKey(lv) : key(lv));
+  return { PAGE, key, keyOf, communityKey, isSecret, beaten, unlocked, allowed, title, secret, gauntletVisible, open, next, byKey };
 })();
 
 // Collision helpers shared by everything that moves.
@@ -186,7 +264,7 @@ G.Physics = (function () {
       for (let cx = x0; cx <= x1; cx++) {
         if (cx < 0 || cx >= room.w) continue;
         const t = row[cx];
-        if (t === '#' || t === '%') return true;
+        if (t === '#' || t === '%' || t === 'D') return true;   // (D: the sealed door, only in the map while it's sealed)
       }
     }
     return false;

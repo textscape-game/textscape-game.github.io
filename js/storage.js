@@ -73,6 +73,7 @@ G.cleanSettings = function (raw, base) {
     if (typeof G.DEFAULT_SETTINGS[k] === 'boolean' && typeof r[k] === 'boolean') out[k] = r[k];
   }
   if (typeof r.speed === 'number' && isFinite(r.speed)) out.speed = G.clamp(Math.round(r.speed * 10) / 10, 0.5, 1);
+  if (typeof r.othersAlpha === 'number' && isFinite(r.othersAlpha)) out.othersAlpha = G.clamp(Math.round(r.othersAlpha * 10) / 10, 0.1, 1);
   if ([0, 1, 2].includes(r.airDashes)) out.airDashes = r.airDashes;
   if (G.FONTS.includes(r.font)) out.font = r.font;
   if (typeof r.counterAt === 'string' && Object.prototype.hasOwnProperty.call(G.COUNTER_SPOTS, r.counterAt)) out.counterAt = r.counterAt;
@@ -282,14 +283,16 @@ G.Progress = (function () {
   // Progress from a saves file, joined with what's here: the better best time, every collectible
   // either one has, cleared if either is. Returns true if it was usable.
   function merge(k, p) {
-    if (typeof k !== 'string' || !/^[bc]:/.test(k) || k.length > 80 || !p || typeof p !== 'object') return false;
+    if (typeof k !== 'string' || !/^[bcu]:/.test(k) || k.length > 80 || !p || typeof p !== 'object') return false;
     const best = typeof p.best === 'number' && isFinite(p.best) && p.best > 0 ? p.best : null;
     const ids = Array.isArray(p.collected) ? p.collected.filter(x => typeof x === 'string' && /^\d{1,3}:\d{1,4}:\d{1,4}$/.test(x)).slice(0, 1000) : [];
-    if (best == null && !ids.length && p.cleared !== true) return false;
+    const opened = p.opened === true && !!G.SECRET_LEVEL && k === G.Levels.key(G.SECRET_LEVEL);   // (The Gauntlet, found)
+    if (best == null && !ids.length && p.cleared !== true && !opened) return false;
     update(k, (pr) => {
       if (best != null && (pr.best == null || best < pr.best)) pr.best = best;
       for (const id of ids) if (!pr.collected.includes(id)) pr.collected.push(id);
       if (p.cleared === true) pr.cleared = true;
+      if (opened) pr.opened = true;
     });
     return true;
   }
@@ -322,11 +325,17 @@ G.Custom = (function () {
   }
   function remove(id) { cache = list().filter(l => l.id !== id); persist(); }
   function newId() { return 'c' + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36); }
+  // a copy of a built-in room: its sealed door is a wall, and there's no secret way out
+  function plain(r) {
+    delete r.secret;
+    if (Array.isArray(r.map)) r.map = r.map.map(row => String(row).replace(/D/g, '#'));
+    return r;
+  }
   function create(base, name) {
     const level = {
       id: newId(),
       name: name || (base && base.name) || 'New level',
-      rooms: base ? JSON.parse(JSON.stringify(base.rooms)) : [G.Level.emptyRoomDef('room 1')],
+      rooms: base ? JSON.parse(JSON.stringify(base.rooms)).map(plain) : [G.Level.emptyRoomDef('room 1')],
     };
     put(level);
     return level;

@@ -81,6 +81,7 @@ G.Objects = (function () {
           const bx = x * C, by = y * C;
           if (p.onGround && overlap(p.x, p.y + 1, p.w, p.h, bx, by, C, C)) return true;
           if (p.state === 'climb' && overlap(p.x + p.facing, p.y, p.w, p.h, bx, by, C, C)) return true;
+          if (p.pushed && overlap(p.pushed.x, p.pushed.y, p.w, p.h, bx, by, C, C)) return true;   // jumped off it at once
         }
         return false;
       },
@@ -219,5 +220,32 @@ G.Objects = (function () {
     };
   }
 
-  return { crystal, spring, crumble, collectible, checkpoint };
+  // The sealed door of the last main level (D cells): solid until every main level is beaten and every
+  // collectible in them is found (G.Levels.secret). A small label beside it (row ly) says how far you are.
+  function door(cells, open, ly) {
+    const xs = cells.map(c => c[0]), mid = (Math.min(...xs) + Math.max(...xs) + 1) / 2 * C;
+    return {
+      type: 'door', cells, open, t: 0, pop: 0,
+      update(dt) { this.t += dt; if (this.pop > 0) this.pop = Math.max(0, this.pop - dt); },
+      // everything is found: the door opens for good
+      unseal(world) {
+        if (this.open) return;
+        this.open = true; this.pop = 0.5;
+        for (const [x, y] of cells) {
+          world.room.grid[y][x] = ' ';
+          world.fx.burst(x * C + C / 2, y * C + C / 2, K.door, ['|', '*', '.'], 6, 70);
+        }
+      },
+      render(v) {
+        if (this.open) for (const [x, y] of cells) v.cell(x * C, y * C, '|', K.door, 0.14 + 0.06 * Math.sin(this.t * 2 + x) + this.pop);
+        if (!G.Levels) return;
+        const s = G.Levels.secret();
+        const part = (n, of) => [n + '/' + of, n >= of ? K.good : K.textDim];
+        const lines = this.open ? [[['open', K.good]]] : [[['* ', K.collectible], part(s.stars, s.allStars)], [['beaten ', K.textDim], part(s.beaten, s.levels)]];
+        lines.forEach((parts, i) => G.Render.label(mid, (ly + i * 0.8) * C, parts, 0.9, 0.75));
+      },
+    };
+  }
+
+  return { crystal, spring, crumble, collectible, checkpoint, door };
 })();

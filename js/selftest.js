@@ -316,6 +316,27 @@ G.SelfTest = (function () {
       return { pass: broke > 15 && broke < 60, info: broke > 0 ? 'after ' + broke + ' frames' : 'did not break' };
     });
 
+    // leaving a crumble block in the same step you touch it still sets it off (each case: one frame of contact)
+    T('crumble block breaks when you jump off at once', () => {
+      const floor = (x, y) => (y === 20 && x > 5 && x < 50 ? '%' : y > 20 ? ' ' : null);
+      const wall = (x, y) => (x === 30 && y > 0 && y < 38 ? '%' : null);
+      const hit = (room, x, y, set, script) => {
+        const w = mkWorld(room), p = mkPlayer(w, x, y), o = room.objects.find(q => q.type === 'crumble');
+        set(p); sim(w, p, 14, script); return o.state !== 'solid';
+      };
+      const onFloor = (script) => hit(boxRoom(56, 22, 20, floor), 10, 17, p => { p.vy = 100; }, script);
+      const onWall = (script, vy) => hit(boxRoom(56, 40, 38, wall), 28, 20, p => { p.x = 30 * C - p.w; p.vy = vy || 0; p.facing = 1; }, script);
+      const cases = {
+        'jump': onFloor(f => ({ jump: f >= 2 })),
+        'dash-jump': hit(boxRoom(56, 22, 20, floor), 10, 19, p => { p.y -= 3; p.vy = 100; }, f => ({ right: true, down: true, dash: f === 0, jump: f >= 1 })),
+        'wall jump': onWall(() => ({ jump: true })),
+        'grab jump': onWall(() => ({ jump: true, grab: true }), -60),
+        'wall bounce': onWall(f => ({ up: true, dash: f === 0, jump: f >= 2 })),
+      };
+      const off = hit(boxRoom(56, 40, 38, wall), 20, 20, () => {}, () => ({ jump: true }));   // (not near it: stays)
+      const bad = Object.keys(cases).filter(k => !cases[k]);
+      return { pass: !bad.length && !off, info: bad.length ? 'stayed solid: ' + bad.join(', ') : off ? 'broke untouched' : Object.keys(cases).join(', ') };
+    });
     // the reform animation is look only: the block is empty for the whole CRUMBLE_GONE time, then solid
     T('crumble block comes back', () => {
       const w = mkWorld(boxRoom(56, 22, 20, (x, y) => (y === 12 && x >= 10 && x <= 12 ? '%' : null)));

@@ -12,6 +12,19 @@
 // Letters like c with a caron show as plain c (the game draws ASCII only).
 G.CHANGELOG = [
   {
+    version: '1.10',
+    date: '2026-12-15',
+    title: '',
+    changes: [
+      'reworked the main levels and added more, there are 20 now',
+      'please give feedback on the levels on github: github.com/textscape-game',
+      'beating a level without assists unlocks the next one, so everyone starts again at level 1',
+      'level select now has pages, your own levels are on the last one',
+      'added Options > Display > Other players: how transparent other players are in multiplayer',
+      'fixed crumble blocks not breaking when you jump off them right away',
+    ],
+  },
+  {
     version: '1.9',
     date: '2026-12-13',
     title: '',

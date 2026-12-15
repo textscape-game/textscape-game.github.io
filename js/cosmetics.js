@@ -15,20 +15,23 @@
 //      c.cleared(key)     finished at least once (assists or not)
 //      c.keys()           every level key with progress
 //      c.main             the main levels (G.TEST_LEVELS)
-//    Level keys: 'b:<name>' a main level, 'c:<id>' a level in your editor's list, 'm:<key>' a level
-//    sent to you in a multiplayer game. A best time means a run without assists, started in the
-//    first room.
-//  - count(c): [done, total], shown on the Cosmetics screen while it's locked ("3/8").
+//    Level keys: 'b:<id>' a main level ('b:l01'; 'b:gauntlet' the secret one), 'u:<id>' a community
+//    level, 'c:<id>' a level in your editor's list, 'm:<key>' a level sent to you in a multiplayer
+//    game. A best time means a run without assists, started in the first room.
+//  - count(c): [done, total], shown on the Cosmetics screen while it's locked ("3/20").
+//  - secret: true: how to get it isn't told until The Gauntlet has been found ("Locked: a secret.").
 // Earned achievements stay earned (textscape.unlocks), even if the progress behind them is reset.
 G.ACHIEVEMENTS = [
-  { id: 'explorer', name: 'Explorer', desc: 'Beat a custom level without assists.',
-    check: (c) => c.keys().some(k => /^[cm]:/.test(k) && c.best(k) != null) },
+  { id: 'explorer', name: 'Explorer', desc: 'Beat a custom level without assists.',   // (community levels count too)
+    check: (c) => c.keys().some(k => /^[cmu]:/.test(k) && c.best(k) != null) },
   { id: 'graduate', name: 'Graduate', desc: 'Beat every main level without assists.',
-    check: (c) => c.main.length > 0 && c.main.every(l => c.best('b:' + l.name) != null),
-    count: (c) => [c.main.filter(l => c.best('b:' + l.name) != null).length, c.main.length] },
-  // A time goal (an idea for when the levels are reworked: a target time for each main level):
-  // { id: 'quick1', name: 'Quick', desc: 'Beat level 1 in under 5 seconds.',
-  //   check: (c) => c.under('b:1. Run & Jump', 5) },
+    check: (c) => c.main.length > 0 && c.main.every(l => c.best(G.Levels.key(l)) != null),
+    count: (c) => [c.main.filter(l => c.best(G.Levels.key(l)) != null).length, c.main.length] },
+  { id: 'gauntlet', name: 'Champion', desc: 'Beat The Gauntlet without assists.', secret: true,
+    check: (c) => c.best('b:gauntlet') != null },
+  // A time goal (an idea: a target time for each main level):
+  // { id: 'quick1', name: 'Quick', desc: 'Beat level 1 in under 10 seconds.',
+  //   check: (c) => c.under('b:l01', 10) },
 ];
 
 // ---------- cosmetics ----------
@@ -55,6 +58,8 @@ G.COSMETICS = [
   { id: 'none', slot: 'look', name: 'Nothing', desc: 'Just your @.', unlock: null, parts: [] },
   { id: 'ears', slot: 'look', name: 'Ears', desc: 'Two little cat ears.', unlock: 'explorer',   // (V upside down: points up)
     parts: [{ ch: 'V', x: -2.3, y: -7.3, s: 0.5, k: -0.25, r: 180 }, { ch: 'V', x: 2.3, y: -7.3, s: 0.5, k: 0.25, r: 180 }] },
+  { id: 'crown', slot: 'look', name: 'Crown', desc: 'For the one who beat The Gauntlet.', unlock: 'gauntlet',
+    parts: [{ ch: 'W', x: 0, y: -8.2, s: 0.75 }] },
 
   { id: 'classic', slot: 'death', name: 'Classic', desc: 'A burst of @s.', unlock: null,
     burst(fx, x, y, col) {
@@ -161,7 +166,7 @@ G.Cosmetics = (function () {
   function howTo(c) {
     if (unlocked(c)) return c.unlock ? 'Unlocked: ' + achievement(c.unlock).desc : '';
     const a = achievement(c.unlock);
-    if (!a) return 'Locked.';
+    if (!a || (a.secret && !G.Levels.gauntletVisible())) return a ? 'Locked: a secret.' : 'Locked.';
     let n = '';
     try { if (a.count) { const [d, t] = a.count(ctx()); n = ' (' + d + '/' + t + ')'; } } catch (e) { /* no count */ }
     return 'Locked: ' + a.desc.replace(/\.$/, '') + n + '.';

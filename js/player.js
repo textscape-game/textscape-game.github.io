@@ -30,6 +30,7 @@
       this.sx = 1; this.sy = 1;
       this.lean = 0; this.plean = 0; // forward slant while moving (look only)
       this.countT = 0;               // look only: the counter shows above you while this runs (a dash, a grab jump)
+      this.pushed = null;            // where your box reached into what you jumped off in this step (crumble blocks)
       this.t = 0;
       this.px = x; this.py = y;     // position at the previous step, for smooth drawing
     }
@@ -108,6 +109,7 @@
       if (this.state === 'dead') return;
       const room = world.room;
       this.t += dt;
+      this.pushed = null;
       if (this.countT > 0) this.countT -= dt;
       if (this.maxDashes(world) === Infinity && this.dashes < 1) this.dashes = 1;
 
@@ -232,7 +234,12 @@
       return 'normal';
     }
 
+    // Jumping off something: objects look at the player after the move, when you may be gone from it
+    // already, so remember it here.
+    pushOff(dx, dy) { this.pushed = { x: this.x + dx, y: this.y + dy }; }
+
     jump(mx, world) {
+      this.pushOff(0, 1);
       this.jumpBuffer = 0; this.jumpGrace = 0;
       this.varJumpTimer = P.VAR_JUMP_TIME; this.autoJump = false;
       this.wallSlideTimer = P.WALL_SLIDE_TIME;
@@ -244,6 +251,7 @@
     }
 
     wallJump(dir, mx, world) {
+      this.pushOff(-dir * P.WALL_JUMP_CHECK, 0);
       this.jumpBuffer = 0; this.jumpGrace = 0;
       this.varJumpTimer = P.VAR_JUMP_TIME; this.autoJump = false;
       this.wallSlideTimer = P.WALL_SLIDE_TIME; this.wallBoostTimer = 0;
@@ -261,6 +269,7 @@
       if (!this.onGround && !world.settings.infStamina) this.stamina -= P.CLIMB_JUMP_COST;
       this.countT = G.CFG.COUNTER_SHOW;
       this.jump(0, world);
+      this.pushOff(this.facing * P.WALL_JUMP_CHECK, 0);
       this.wallBoostTimer = P.CLIMB_JUMP_BOOST_TIME;
       this.wallBoostDir = -this.facing;
     }
@@ -368,6 +377,7 @@
     }
 
     superJump(world) {
+      this.pushOff(0, 1);
       this.jumpBuffer = 0; this.jumpGrace = 0; this.dashTimer = 0;
       this.varJumpTimer = P.VAR_JUMP_TIME; this.autoJump = false;
       this.vx = P.SUPER_JUMP_H * this.facing;
@@ -380,6 +390,7 @@
     }
 
     superWallJump(dir, world) {
+      this.pushOff(-dir * P.WALL_JUMP_CHECK, 0);
       this.jumpBuffer = 0; this.jumpGrace = 0; this.dashTimer = 0;
       this.varJumpTimer = P.SUPER_WALL_JUMP_VAR_TIME; this.autoJump = false;
       this.wallTurnTimer = P.WALL_TURN_TIME; this.wallTurnDir = dir;

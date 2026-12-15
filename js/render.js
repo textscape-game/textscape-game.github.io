@@ -197,10 +197,12 @@ G.Render = (function () {
     const EX = K.exit;
     const free = (wx, wy) => {
       const t = G.Level.tile(room, Math.floor(wx / C), Math.floor(wy / C));
-      return t !== '#' && t !== '%';
+      return t !== '#' && t !== '%' && t !== 'D';
     };
+    const hid = room.def && room.def.secret;                       // a hidden way out gets no arrows
     for (const e of room.exits || []) {
       for (let i = e.a; i <= e.b; i++) {
+        if (hid && hid.edge === e.side && i >= hid.from && i <= hid.to) continue;
         for (let k = 0; k < 2; k++) {
           const ph = (time * 0.9 + k * 0.5 + i * 0.13) % 1;      // 0..1 along the way out
           const a = Math.sin(ph * Math.PI) * 0.55;
@@ -267,23 +269,27 @@ G.Render = (function () {
   // theirs has right now (q.look: e.g. their secondary color after a dash; red flashes when
   // tired); the name tag keeps their primary color. Their cosmetic (q.cos: they send it, js/net.js)
   // is in their secondary color, their primary once the @ shows the secondary one.
+  // How solid they look: Options > Display > Other players (G.Settings.othersAlpha, 0.8 by default);
+  // the name tag a bit fainter than the @, as before (0.65 at 0.8).
   function drawOthers(list, a) {
     const tick = performance.now() / 1000;
+    const al = G.clamp(G.Settings && typeof G.Settings.othersAlpha === 'number' ? G.Settings.othersAlpha : 0.8, 0.1, 1);
     for (const q of list) {
       if (q.dead) continue;           // like your own @: the death burst shows instead
       const x = q.drawX(a), y = q.drawY(a);
       const look = q.tired && G.tiredFlash(tick) ? K.playerTired : (q.look || q.color);
-      cell(x + 3 - C / 2, y + 7 - C, '@', look, 0.8, q.sx || 1, q.sy || 1, q.lean || 0);
+      cell(x + 3 - C / 2, y + 7 - C, '@', look, al, q.sx || 1, q.sy || 1, q.lean || 0);
       const cos = q.cos && q.cos.s && G.Cosmetics.get(q.cos.a, 'look');
       if (cos) {
         const color = G.Cosmetics.lookColor(!!q.look && q.look === q.cos.s, q.color, q.cos.s);
-        G.Render.drawLook(cos, x + 3, y + 7, color, { sx: q.sx, sy: q.sy, kx: q.lean, facing: q.facing, alpha: 0.8, t: tick });   // (through G.Render: tests watch it)
+        G.Render.drawLook(cos, x + 3, y + 7, color, { sx: q.sx, sy: q.sy, kx: q.lean, facing: q.facing, alpha: al, t: tick });   // (through G.Render: tests watch it)
       }
-      label(x + 3, y - 1.5 - C - (cos ? G.Cosmetics.top(cos) : 0), [[q.name.slice(0, 12), q.color]], 0.65, 0.6);
+      label(x + 3, y - 1.5 - C - (cos ? G.Cosmetics.top(cos) : 0), [[q.name.slice(0, 12), q.color]], al * 0.8125, 0.6);
     }
   }
 
   // o: { room, camX, camY, ox, oy, player, world, fx, time, alpha, exits, others, hidePlayer }
+  const SIGN_SIZE = 0.85;   // a letter's size in a room's signs (lv.py checks their fit with it)
   function drawWorld(o) {
     const room = o.room;
     const a = o.alpha == null ? 1 : o.alpha;
@@ -303,6 +309,11 @@ G.Render = (function () {
     }
     view.a = a;
     for (const ob of room.objects) ob.render(view);
+    // text written in the room itself (level 10's steps): signs: [[column, row, text], ...], from that column on
+    const signs = room.def && room.def.signs;
+    if (signs && (G.Settings || G.DEFAULT_SETTINGS).showHints) {
+      for (const [x, y, text] of signs) label((x + text.length * SIGN_SIZE / 2) * C, y * C, [[text, K.signText]], 0.95, SIGN_SIZE);
+    }
     if (o.others && o.others.length) drawOthers(o.others, a);
     const p = o.player;
     if (p && p.state !== 'dead' && !o.hidePlayer) {

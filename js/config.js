@@ -118,6 +118,8 @@ G.CFG = {
     exit: '#63d3c8',
     checkpoint: '#7dffb0',     // a checkpoint flag once touched (and in the editor)
     checkpointOff: '#5b7480',  // ...before
+    door: '#ffcc33',           // the sealed door of level 20
+    signText: '#b9c4da',       // text written in a room (level 10's explanations)
     player: '#5ff1ff',
     playerNoDash: '#8a6cc9',
     playerTwoDash: '#ff7bd5',
@@ -180,6 +182,7 @@ G.DEFAULT_SETTINGS = {
   screenShake: true,  // the screen shakes on dashes, deaths and springs
   counter: true,      // dashes and grab jumps left (Options > Display > Dash/grab counter)
   counterAt: 'tl',    // where: a corner of the play area (G.COUNTER_SPOTS) or 'above' you, for a moment
+  othersAlpha: 0.8,   // Options > Display > Other players: how solid other players look online, 0.1 .. 1
   font: 'plain',      // 'plain' (the system's monospace font) or 'block' (js/font.js: pixel letters with a 3D edge)
   jumpGrab: false,    // Options > Hold jump to grab: in the air, holding jump holds grab too (not an assist)
   look: 'none',       // Cosmetics > On your @: a G.COSMETICS id (slot 'look'); locked or unknown ones show as none
