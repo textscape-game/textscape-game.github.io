@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <title>Textscape</title>
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=36f651b8">
 </head>
 <body>
   <canvas id="screen" tabindex="0"></canvas>
@@ -19,29 +19,30 @@
   <pre id="selftest-out" hidden></pre>
   <noscript><p class="noscript">Textscape needs JavaScript.</p></noscript>
 
-  <!-- Classic scripts (not modules) so the page also works when opened straight from disk. -->
-  <script src="js/config.js"></script>
-  <script src="js/storage.js"></script>
+  <!-- Classic scripts (not modules) so the page also works when opened straight from disk.
+       ?v=... is a stamp of the file's contents: after an update browsers can't mix in old copies. -->
+  <script src="js/config.js?v=d1d686b2"></script>
+  <script src="js/storage.js?v=a64922b2"></script>
   <!-- (the list of updates: loaded early, so a typo in it only hides the "what's new" popup) -->
-  <script src="js/changelog.js"></script>
+  <script src="js/changelog.js?v=2ecd3f0b"></script>
   <!-- (cosmetics and achievements: the one file to add them to) -->
-  <script src="js/cosmetics.js"></script>
-  <script src="js/input.js"></script>
-  <script src="js/tiles.js"></script>
-  <script src="js/level.js"></script>
-  <script src="js/objects.js"></script>
-  <script src="js/particles.js"></script>
-  <script src="js/player.js"></script>
-  <script src="js/font.js"></script>
-  <script src="js/render.js"></script>
-  <script src="js/levels/main.js"></script>
-  <script src="js/levels/community.js"></script>
-  <script src="js/game.js"></script>
-  <script src="js/ui.js"></script>
-  <script src="js/controls.js"></script>
-  <script src="js/editor.js"></script>
-  <script src="js/net.js"></script>
-  <script src="js/p2p.js"></script>
-  <script src="js/selftest.js"></script>
+  <script src="js/cosmetics.js?v=7355a245"></script>
+  <script src="js/input.js?v=20e761bc"></script>
+  <script src="js/tiles.js?v=cc372d00"></script>
+  <script src="js/level.js?v=b05d249b"></script>
+  <script src="js/objects.js?v=be9fcf5d"></script>
+  <script src="js/particles.js?v=05c264d6"></script>
+  <script src="js/player.js?v=92e7606b"></script>
+  <script src="js/font.js?v=7dce2efd"></script>
+  <script src="js/render.js?v=a9add699"></script>
+  <script src="js/levels/main.js?v=6362208d"></script>
+  <script src="js/levels/community.js?v=028b79a5"></script>
+  <script src="js/game.js?v=b83dfa12"></script>
+  <script src="js/ui.js?v=d0c4c871"></script>
+  <script src="js/controls.js?v=8c20cbc0"></script>
+  <script src="js/editor.js?v=d39eb01d"></script>
+  <script src="js/net.js?v=0e962e44"></script>
+  <script src="js/p2p.js?v=d4e4665b"></script>
+  <script src="js/selftest.js?v=b47eb8ab"></script>
 </body>
 </html>
