@@ -76,10 +76,11 @@ G.cleanSettings = function (raw, base) {
   if (typeof r.othersAlpha === 'number' && isFinite(r.othersAlpha)) out.othersAlpha = G.clamp(Math.round(r.othersAlpha * 10) / 10, 0.1, 1);
   if ([0, 1, 2].includes(r.airDashes)) out.airDashes = r.airDashes;
   if (G.FONTS.includes(r.font)) out.font = r.font;
+  if (typeof r.ghost === 'string' && Object.prototype.hasOwnProperty.call(G.GHOSTS, r.ghost)) out.ghost = r.ghost;
   if (typeof r.counterAt === 'string' && Object.prototype.hasOwnProperty.call(G.COUNTER_SPOTS, r.counterAt)) out.counterAt = r.counterAt;
   for (const k of ['color', 'dashColor']) out[k] = G.hexColor(r[k]) || base[k];
   // cosmetics: ids (whether it's known and unlocked is checked where it's used: G.Cosmetics.equipped)
-  for (const k of ['look', 'deathFx']) if (typeof r[k] === 'string' && /^[a-z0-9_-]{1,20}$/i.test(r[k])) out[k] = r[k];
+  for (const k of ['look', 'deathFx', 'trailFx', 'spawnFx', 'dustFx', 'pet', 'theme']) if (typeof r[k] === 'string' && /^[a-z0-9_-]{1,20}$/i.test(r[k])) out[k] = r[k];
   return out;
 };
 G.loadSettings = function () { G.Settings = G.cleanSettings(G.Store.get('settings', {}), G.DEFAULT_SETTINGS); };
@@ -87,7 +88,7 @@ G.saveSettings = function () { G.Store.set('settings', G.Settings); };
 
 // Options > Export / Import saves: everything the game keeps in this browser, in one JSON file:
 // options, key bindings, multiplayer name and host choice, best times and collectibles, earned
-// achievements (unlocked cosmetics), and your levels. It's how to move saves to another browser or computer (or between the website and a copy
+// achievements, lifetime counts, bought cosmetics, and your levels. It's how to move saves to another browser or computer (or between the website and a copy
 // opened from a file), and a backup in case the browser clears its site data.
 // Importing never deletes anything: settings are replaced, progress keeps the better of the two,
 // levels are added (a level that is already here with other contents comes in as a copy).
@@ -98,6 +99,11 @@ G.SaveFile = (function () {
   const MOVE_KIND = 'move';         // saves from the game's old address (G.Move below)
   const NAME = 'textscape-saves.json';
   const MAX_LEVELS = 500;
+  // Records other files keep (daily challenge, climb, ghosts...): name -> { all(): what goes in the
+  // file, merge(raw): joins a file's part with what's here and returns true if anything came in (the
+  // file isn't trusted: check everything), reset(): Options > Reset progress }
+  const records = new Map();
+  const addRecords = (name, r) => { records.set(name, r); };
   // Saves brought from the old address: { game, kind: 'move', version, store: { settings, binds, net,
   // progress, custom } }, the values that address kept, as they were stored. Turned into a saves file.
   function fromMove(d) {
@@ -115,6 +121,9 @@ G.SaveFile = (function () {
     if (G.Net) out.multiplayer = { name: G.Net.conf().name, host: G.Net.hostKind() };
     out.progress = G.Progress.all();
     out.unlocks = G.Cosmetics.all();   // earned achievements: { id: when }
+    out.stats = G.Stats.all();         // lifetime counts
+    out.bought = G.Cosmetics.bought(); // cosmetics from the shop: { id: when }
+    for (const [name, r] of records) out[name] = r.all();
     out.levels = G.Custom.list();
     return out;
   }
@@ -146,11 +155,15 @@ G.SaveFile = (function () {
       for (const k of Object.keys(d.progress).slice(0, 5000)) if (G.Progress.merge(k, d.progress[k])) got.progress++;
     }
     if (Array.isArray(d.levels)) got.levels = importLevels(d.levels.slice(0, MAX_LEVELS));
-    // earned achievements (and any the imported progress earns): they count as progress in the message
+    // counts, purchases and earned achievements (and any the import earns): they count as progress
+    // in the message. (Each takes only what it knows: the file isn't trusted.)
     const before = Object.keys(G.Cosmetics.all()).length;
+    const grew = G.Stats.merge(d.stats);
     G.Cosmetics.merge(d.unlocks);
+    const paid = G.Cosmetics.mergeBought(d.bought);
+    for (const [name, r] of records) if (d[name] != null && r.merge(d[name])) got.progress++;
     G.Cosmetics.check();
-    if (Object.keys(G.Cosmetics.all()).length > before && !got.progress) got.progress = 1;
+    if ((grew || paid || Object.keys(G.Cosmetics.all()).length > before) && !got.progress) got.progress = 1;
     return got;
   }
   // A level keeps its id when that id is free here, so its best times and collectibles still match.
@@ -191,7 +204,7 @@ G.SaveFile = (function () {
     if (L.bad) msg += ' Skipped ' + L.bad + ' broken.';
     return msg;
   }
-  return { NAME, build, apply, describe, text: () => JSON.stringify(build(), null, 2) };
+  return { NAME, build, apply, describe, addRecords, resetRecords: () => { for (const r of records.values()) r.reset(); }, text: () => JSON.stringify(build(), null, 2) };
 })();
 
 // ---------- saves brought from the old address (version 1.8) ----------
@@ -283,7 +296,7 @@ G.Progress = (function () {
   // Progress from a saves file, joined with what's here: the better best time, every collectible
   // either one has, cleared if either is. Returns true if it was usable.
   function merge(k, p) {
-    if (typeof k !== 'string' || !/^[bcu]:/.test(k) || k.length > 80 || !p || typeof p !== 'object') return false;
+    if (typeof k !== 'string' || !/^[bcux]:/.test(k) || k.length > 80 || !p || typeof p !== 'object') return false;
     const best = typeof p.best === 'number' && isFinite(p.best) && p.best > 0 ? p.best : null;
     const ids = Array.isArray(p.collected) ? p.collected.filter(x => typeof x === 'string' && /^\d{1,3}:\d{1,4}:\d{1,4}$/.test(x)).slice(0, 1000) : [];
     const opened = p.opened === true && !!G.SECRET_LEVEL && k === G.Levels.key(G.SECRET_LEVEL);   // (The Gauntlet, found)

@@ -4,6 +4,9 @@
 G.Play = (function () {
   const CFG = G.CFG, C = CFG.CELL, K = CFG.COLORS, P = CFG.P;
   const S = { t: 0, debug: false };
+  const COUNTS = { dash: 'dashes', jump: 'jumps', spring: 'springs', crystal: 'crystals' };   // world.count() -> G.Stats
+  // lifetime counts: not from editor playtests or assisted runs
+  const counted = () => !S.fromEditor && !S.run.assisted;
 
   function makeWorld() {
     const w = {
@@ -16,11 +19,22 @@ G.Play = (function () {
       },
       onDeath(p) {
         S.run.deaths++;
+        S.run.roomDeaths++;
+        S.still = 0;
         S.deathT = P.DEATH_TIME;
         const y = Math.min(p.y + p.h / 2, S.room.ph - 4);
-        const St = G.Settings;   // (your death effect: Cosmetics)
-        S.fx.death(p.x + p.w / 2, y, { look: p.color(w), primary: St.color, secondary: St.dashColor }, G.Cosmetics.equipped('death').id);
+        S.fx.death(p.x + p.w / 2, y, S.fx.myColors(p.color(w)), S.fx.worn('death'));   // (your death effect: Cosmetics)
         w.shake(3, 0.25);
+        if (counted()) G.Stats.add('deaths');
+        check({ sinceSpawn: S.spawnT });
+        G.Stats.flush();
+        hook('death');
+      },
+      // the player and the objects report what you did (achievements, lifetime counts)
+      count(what) {
+        if (what === 'dash') S.run.dashes++;
+        else if (what === 'jump') S.run.jumps++;
+        if (counted()) G.Stats.add(COUNTS[what]);
       },
       // a checkpoint flag was touched: respawn there while in this room
       checkpoint(o) {
@@ -29,9 +43,10 @@ G.Play = (function () {
       },
       secure(id) {
         S.run.secured.add(id);
-        if (S.fromEditor || S.run.assisted) return;   // (with assists it counts for this run only)
+        if (!saves() || S.run.assisted) return;   // (with assists it counts for this run only)
         G.Progress.update(S.key, (pr) => { if (!pr.collected.includes(id)) pr.collected.push(id); });
         if (S.room.door && builtin() && G.Levels.secret().ready) S.room.door.unseal(w);   // the last one was in this very room
+        check();
       },
     };
     return w;
@@ -39,9 +54,73 @@ G.Play = (function () {
 
   const builtin = () => typeof S.key === 'string' && S.key.startsWith('b:');
 
-  // arg: { level, key, startRoom, fromEditor, spawnAt: {cx, cy}, netKey }
+  // Achievements, on events only (never every frame). more: what only this event knows.
+  function check(more) {
+    let run = null;
+    if (!S.fromEditor) {   // (nothing from a playtest counts)
+      const lv = G.Levels.byKey(S.key), r = S.run;
+      run = Object.assign({
+        index: lv === S.level && saves() ? G.TEST_LEVELS.indexOf(lv) : -1, clean: !r.assisted && !r.midStart, finished: false,
+        time: r.time, deaths: r.deaths, dashes: r.dashes, jumps: r.jumps, got: r.secured.size, total: r.total,
+        roomDeaths: r.roomDeaths, still: S.still, sinceSpawn: null,
+      }, more);
+    }
+    for (const c of G.Cosmetics.check(run)) S.run.unlocked.push(c);
+  }
+  // standing still and being with someone don't come with an event: looked at once a second
+  function checkIdle(dt) {
+    S.idleT += dt;
+    if (S.idleT < 1) return;
+    S.idleT = 0;
+    const others = G.Net && G.Net.othersIn(S.netKey, S.roomIndex);
+    if ((S.still >= 60 && !G.Cosmetics.earned('afk')) || (others && others.length && !G.Cosmetics.earned('together'))) check();
+  }
+
+  // ---------- modes ----------
+  // The daily challenge, the climb and races are a run with a `mode` (enter's arg.mode); ghosts, race
+  // results and the like are `plugins`, which look at every run. Both are objects with any of these
+  // functions, called with S (G.Play.state) first; where it says "true", returning true means it took
+  // care of it, and neither the others nor the game do anything:
+  //   start(S)              a run begins (S.level, S.key, S.run are set; S.room and S.player not yet)
+  //   room(S, i, fresh)     room i was built, S.player is in it (fresh: false when back after a death)
+  //   update(S, dt)         after every step, also while a room change slides past or you are dead
+  //   death(S)              you just died
+  //   respawn(S)   true     the death animation is over: called on every step until something happens
+  //   retry(S)     true     the retry key, or Retry room in the pause menu (also while dead)
+  //   finish(S, res) true   out of the last room, before anything is saved (res: see finishLevel)
+  //   done(S, res)          the same after saving (res.newBest, res.best); not in the editor
+  //   stop(S)               the run is over: finished, quit, or another one begins
+  //   under(S, R, a), over(S, R, a)   draw in the room with R.cell, R.label..., behind the players /
+  //                         in front of everything (a: how far between two steps, for smooth movement)
+  //   screen(S, R)          draw on the screen grid, over the HUD
+  // Only for a mode:
+  //   view(S)               { flip: upside down, ink: a color for everything, dark: { r: cells, a: 0..1 } }
+  //   hud(S)                { left, right }: other text for the top line
+  //   noProgress: true      best times, collectibles and unlocks are left alone
+  //   after: 'name'         the scene shown after the last room instead of 'stats'
+  //   again: 'Start again'  the pause menu's name for Retry room
+  //   leave(S), leaveLabel  where the pause menu's Quit goes, and its name
+  // S.hold = seconds: you stand still and the clock waits (a countdown).
+  const plugins = [];
+  function hook(name, ...args) {
+    for (const m of S.mods || []) if (m[name] && m[name](S, ...args) === true) return true;
+    return false;
+  }
+  // the run is over for good: a menu, the editor, or the next run
+  function quit() {
+    if (!S.live) return;
+    S.live = false;
+    hook('stop');
+  }
+  const saves = () => !S.fromEditor && !(S.mode && S.mode.noProgress);
+
+  // arg: { level, key, startRoom, fromEditor, spawnAt: {cx, cy}, netKey, mode }
   function enter(arg) {
     if (arg.resume) return;
+    quit();
+    S.mode = arg.mode || null;
+    S.mods = (S.mode ? [S.mode] : []).concat(plugins);
+    S.live = true; S.hold = 0; S.roomIndex = -1;
     S.level = arg.level;
     S.key = arg.key;
     S.fromEditor = !!arg.fromEditor;
@@ -52,14 +131,19 @@ G.Play = (function () {
     S.run = {
       time: 0, deaths: 0, secured: new Set(), assisted: G.assistActive(), total: G.Level.countCollectibles(S.level),
       midStart: S.spawnRoom > 0,   // e.g. joined a friend in room 3: no best time
+      dashes: 0, jumps: 0, roomDeaths: 0,
+      unlocked: [],                // cosmetics earned during this run
     };
+    S.still = 0; S.idleT = 0;
     S.ghost = new Set(S.fromEditor ? [] : (G.Progress.get(S.key).collected || []));
     S.fx = new G.Particles();
     if (G.Net) S.fx.rec = G.Net.recordFx;   // online: the others see your dust, dashes and deaths
+    S.fx.lookNow = () => S.player.color(S.world);
     S.world = makeWorld();
     S.world.fx = S.fx;
     S.shake = { t: 0, amt: 0 }; S.trans = null; S.deathT = 0; S.done = false;
     S.checkpoint = null;
+    hook('start');
     loadRoom(S.spawnRoom);
     showCard();
   }
@@ -79,6 +163,9 @@ G.Play = (function () {
   }
 
   function loadRoom(i) {
+    const fresh = i !== S.roomIndex;
+    if (fresh) S.run.roomDeaths = 0;
+    S.spawnT = null;   // seconds since you came back from a death (respawn() starts it)
     S.roomIndex = i;
     if (S.checkpoint && S.checkpoint.ri !== i) S.checkpoint = null;   // it only lasts while you're in its room
     const room = G.Level.build(S.level.rooms[i], {
@@ -96,10 +183,29 @@ G.Play = (function () {
     const m = p.maxDashes(S.world);
     p.dashes = m === Infinity ? 1 : m;
     S.room = room; S.player = p;
+    S.near = room.def.tall ? room.objects.map(reach) : null;
     S.fx.clear();
     const c = camTarget();
     S.camX = c.x; S.camY = c.y;
     S.prevCamX = c.x; S.prevCamY = c.y;
+    G.Stats.flush();
+    hook('room', i, fresh);
+  }
+
+  // A room with `tall: true` (the climb's tower) is far higher than the screen: only the objects near
+  // you move. reach(o): [top, bottom] in world units (without a place of its own: always near)
+  const NEAR = 40 * C;
+  function reach(o) {
+    const ys = o.cells ? o.cells.map(c => c[1] * C) : typeof o.y === 'number' && o.type !== 'mover' ? [o.y] : null;
+    return ys ? [Math.min(...ys), Math.max(...ys)] : [-Infinity, Infinity];
+  }
+
+  // back after a death: the same room again, with your respawn effect (under the wipe as it lifts)
+  function respawn() {
+    loadRoom(S.roomIndex);
+    S.spawnT = 0;
+    const p = S.player;
+    S.fx.spawn(p.x + p.w / 2, p.y + p.h - C / 2, S.fx.myColors(), S.fx.worn('spawn'));
   }
 
   function camTarget() {
@@ -117,53 +223,76 @@ G.Play = (function () {
     // where things were before this step (drawing blends toward where they end up)
     S.prevCamX = S.camX; S.prevCamY = S.camY;
     S.player.savePrev();
+    for (const m of S.room.movers) { m.px = m.x; m.py = m.y; }   // (they stand while you're dead)
     S.fx.savePrev();
     S.t += dt;
     if (S.card) { S.card.t -= dt; if (S.card.t <= 0) S.card = null; }
     if (S.hint) { S.hint.t -= dt; if (S.hint.t <= 0) S.hint = null; }
     if (inp.hit.pause) {
-      if (S.fromEditor) { G.Editor.returnFromPlaytest(S.roomIndex); return; }
+      if (S.fromEditor) { quit(); G.Editor.returnFromPlaytest(S.roomIndex); return; }
       G.Game.setScene('pause');
       return;
     }
     if (inp.hit.debug) S.debug = !S.debug;
     for (const ev of inp.events) if (!ev.repeat) G.Binds.noteKey(ev.code);   // the bar shows the keys you use
     if (inp.hit.chat && G.Net && G.Net.connected) G.Net.chatPrompt();
-    if (!S.done) S.run.time += dt;
+    if (!S.done && !(S.hold > 0)) S.run.time += dt;
     if (G.assistActive()) S.run.assisted = true;
+    if (!S.done && counted()) G.Stats.add('time', dt);
 
     if (S.trans) {
       S.trans.t += dt / S.trans.dur;
       if (S.trans.type === 'wipe' && !S.trans.midDone && S.trans.t >= 0.5) { S.trans.midDone = true; S.trans.mid(); }
       if (S.trans && S.trans.t >= 1) S.trans = null;   // (mid() can start another level: the secret door)
       S.fx.update(dt);
+      hook('update', dt);
       return;
     }
     if (S.shake.t > 0) { S.shake.t -= dt; if (S.shake.t <= 0) S.shake.amt = 0; }
 
     const sdt = dt * G.Settings.speed;
     const p = S.player;
-    if (inp.hit.retry && p.state !== 'dead') p.die(S.world);
-    if ((inp.hit.prevRoom || inp.hit.nextRoom) && p.state !== 'dead') {
+    if (S.hold > 0) {   // (a countdown)
+      S.hold = Math.max(0, S.hold - dt);
+      S.fx.update(dt);
+      hook('update', dt);
+      return;
+    }
+    if (inp.hit.retry) {
+      if (hook('retry')) return;
+      if (p.state !== 'dead') p.die(S.world);
+    }
+    if ((inp.hit.prevRoom || inp.hit.nextRoom) && p.state !== 'dead' && !S.mode) {
       const n = S.level.rooms.length;
       const ni = (S.roomIndex + (inp.hit.nextRoom ? 1 : -1) + n) % n;
       S.run.assisted = true;
-      startWipe(() => loadRoom(ni));
+      startWipe(() => { loadRoom(ni); check(); });
       return;
     }
 
+    const bx = p.x, by = p.y;
     if (p.state === 'dead') {
       S.deathT -= sdt;
-      if (S.deathT <= 0) startWipe(() => loadRoom(S.roomIndex));
+      if (S.deathT <= 0 && !hook('respawn')) startWipe(respawn);
+      if (S.player !== p) return;   // (a mode began another run)
     } else {
+      if (S.spawnT != null) S.spawnT += sdt;
       p.update(sdt, inp, S.world);
     }
-    for (const o of S.room.objects) o.update(sdt, S.world);
+    if (S.near) {
+      const at = p.y, list = S.room.objects, near = S.near;
+      for (let i = 0; i < list.length; i++) if (near[i][1] > at - NEAR && near[i][0] < at + NEAR) list[i].update(sdt, S.world);
+    } else for (const o of S.room.objects) o.update(sdt, S.world);
     S.fx.update(sdt);
     if (p.state !== 'dead') checkBounds();
     const c = camTarget(), k = 1 - Math.exp(-sdt * 7);
     S.camX += (c.x - S.camX) * k;
     S.camY += (c.y - S.camY) * k;
+    // without any input or movement (a key held or pressed, or the @ going anywhere)
+    const busy = p.state === 'dead' || p.x !== bx || p.y !== by || inp.events.length > 0 || Object.values(inp.held).some(Boolean);
+    S.still = busy ? 0 : S.still + dt;
+    checkIdle(dt);
+    hook('update', dt);
   }
 
   function checkBounds() {
@@ -192,6 +321,7 @@ G.Play = (function () {
     loadRoom(next);
     showCard();
     S.trans = { type: 'slide', t: 0, dur: 0.4, dx, dy, old };
+    check();
   }
 
   // A room's hidden way out, e.g. secret: { edge: 'bottom', from: 40, to: 44 } (cells along that edge):
@@ -220,25 +350,33 @@ G.Play = (function () {
       got: S.run.secured.size, total: S.run.total, assisted: S.run.assisted, midStart: S.run.midStart, key: S.key,
     };
     if (S.fromEditor) {
+      quit();
       G.Editor.returnFromPlaytest(S.roomIndex, 'Level complete in ' + G.fmtTime(res.time) + ', deaths ' + res.deaths);
       return;
     }
+    if (hook('finish', res)) { quit(); return; }
     if (G.Net) G.Net.event({ k: 'finish', ln: res.name, time: res.time, deaths: res.deaths, assisted: res.assisted || res.midStart });
     const own = G.Levels.byKey(S.key), i = own ? G.TEST_LEVELS.indexOf(own) : -1;
-    if (own) res.name = i >= 0 || G.Levels.isSecret(own) ? G.Levels.title(own) : own.name;
+    if (own) res.name = i >= 0 || own.of || G.Levels.isSecret(own) ? G.Levels.title(own) : own.name;
     const nextLv = i >= 0 ? G.TEST_LEVELS[i + 1] : null, wasOpen = !nextLv || G.Levels.unlocked(i + 1);
-    G.Progress.update(S.key, (pr) => {
+    if (saves()) G.Progress.update(S.key, (pr) => {
       pr.cleared = true;
       if (!res.assisted && !res.midStart && (pr.best == null || res.time < pr.best)) { pr.best = res.time; res.newBest = true; }
       res.best = pr.best;
       res.everGot = G.Level.countCollected(S.level, pr);
     });
     if (!wasOpen && G.Levels.unlocked(i + 1)) res.opened = G.Levels.title(nextLv);   // the stats screen names the level this run unlocked
-    res.unlocked = G.Cosmetics.check();   // achievements this run earned: the stats screen names their cosmetics
-    G.Game.setScene('stats', res);
+    if (i >= 0 && saves() && !res.assisted && !res.midStart && !res.deaths) G.Stats.markFlawless(S.key);
+    hook('done', res);
+    check({ finished: true });   // (after the progress: achievements look at it)
+    G.Stats.flush();
+    res.unlocked = S.run.unlocked;   // cosmetics this run earned: the stats screen names them
+    quit();
+    G.Game.setScene((S.mode && S.mode.after) || 'stats', res);
   }
 
   function retryRoom() {
+    if (hook('retry')) return;
     if (S.player && S.player.state !== 'dead') S.player.die(S.world);
   }
 
@@ -253,22 +391,32 @@ G.Play = (function () {
       ox = (Math.random() * 2 - 1) * S.shake.amt * R.ux();
       oy = (Math.random() * 2 - 1) * S.shake.amt * R.uy() * 0.6;
     }
-    const base = { world: S.world, time: S.t, exits: G.Settings.showExits, others: G.Net && G.Net.othersIn(S.netKey, S.roomIndex) };
+    const v = (S.mode && S.mode.view && S.mode.view(S)) || {};
+    const hooks = { under: (q) => hook('under', R, q), over: (q) => hook('over', R, q) };
+    const base = { flip: v.flip, ink: v.ink, world: S.world, time: S.t, exits: G.Settings.showExits, others: G.Net && G.Net.othersIn(S.netKey, S.roomIndex) };
     if (S.trans && S.trans.type === 'slide') {
       const t = Math.min(1, S.trans.t), e = t * t * (3 - 2 * t);
       const W = R.viewW(), H = R.viewH(), o = S.trans.old;
       R.drawWorld(Object.assign({}, base, { room: o.room, camX: o.camX, camY: o.camY, ox: -S.trans.dx * e * W, oy: -S.trans.dy * e * H, player: o.player, alpha: 1, exits: false, others: null }));
-      R.drawWorld(Object.assign({}, base, { room: S.room, camX: S.camX, camY: S.camY, ox: S.trans.dx * (1 - e) * W, oy: S.trans.dy * (1 - e) * H, player: S.player, fx: S.fx, alpha: 1 }));
+      R.drawWorld(Object.assign({}, base, { room: S.room, camX: S.camX, camY: S.camY, ox: S.trans.dx * (1 - e) * W, oy: S.trans.dy * (1 - e) * H, player: S.player, fx: S.fx, alpha: 1 }, hooks));
+      ox = S.trans.dx * (1 - e) * W; oy = S.trans.dy * (1 - e) * H;
     } else {
-      R.drawWorld(Object.assign({}, base, { room: S.room, camX, camY, ox, oy, player: S.player, fx: S.fx, alpha: a }));
+      R.drawWorld(Object.assign({}, base, { room: S.room, camX, camY, ox, oy, player: S.player, fx: S.fx, alpha: a }, hooks));
     }
-    if (G.Settings.counter && G.Settings.counterAt === 'above' && !S.trans) drawCounterAbove(camX, camY, ox, oy, a);
+    if (v.dark) {
+      const p = S.player, slide = S.trans && S.trans.type === 'slide';
+      R.clipView(v.flip);
+      R.setView(slide ? S.camX : camX, slide ? S.camY : camY, ox, oy);
+      R.drawDark(p.drawX(a) + p.w / 2, p.drawY(a) + p.h / 2, v.dark.r, v.dark.a);
+      R.ctx.restore();
+    }
+    if (G.Settings.counter && G.Settings.counterAt === 'above' && !S.trans) drawCounterAbove(camX, camY, ox, oy, a, v.flip);
     if (S.trans && S.trans.type === 'wipe') R.drawWipe(S.trans.t, S.t);
     const wiping = S.trans && S.trans.type === 'wipe';
     const banner = (row, text, color, fade) => {
       text = text.slice(0, CFG.VIEW_COLS - 2);
       const w = text.length + 4, col = Math.floor((CFG.VIEW_COLS - w) / 2);
-      R.fillCells(col, row, w, 1, 'rgba(11,13,18,' + (0.8 * fade).toFixed(2) + ')');
+      R.fillCells(col, row, w, 1, G.bgA(0.8 * fade));
       R.textCenter(row, text, color, fade);
     };
     if (S.card && !wiping) banner(CFG.VIEW_TOP + 1, S.card.text, K.text, Math.min(1, S.card.t / 0.6, (2.4 - S.card.t) / 0.25));
@@ -277,6 +425,7 @@ G.Play = (function () {
       S.hint.lines.forEach((l, i) => banner(CFG.VIEW_TOP + 2 + i, fillKeys(l), K.accent, fade));
     }
     drawHud();
+    hook('screen', R);
     if (S.debug) drawDebug();
   }
 
@@ -299,11 +448,11 @@ G.Play = (function () {
     for (const [t, c] of parts) { R.text(col, row, t, c); col += t.length; }
   }
   // above the @ (small, like the name tags online), fading out at the end
-  function drawCounterAbove(camX, camY, ox, oy, a) {
+  function drawCounterAbove(camX, camY, ox, oy, a, flip) {
     const p = S.player, R = G.Render;
     if (p.countT <= 0 || p.state === 'dead') return;
     const fade = Math.min(1, p.countT / CFG.COUNTER_FADE);
-    R.clipView();
+    R.clipView(flip);
     R.setView(camX, camY, ox, oy);
     R.label(p.drawX(a) + p.w / 2, p.drawY(a) - 1.5 - C, counterParts(false), fade, 0.6);   // (where name tags go)
     R.ctx.restore();
@@ -330,7 +479,7 @@ G.Play = (function () {
 
   function drawHud() {
     const R = G.Render;
-    const cols = CFG.VIEW_COLS;
+    const cols = CFG.VIEW_COLS, other = (S.mode && S.mode.hud && S.mode.hud(S)) || {};
     let right = 'deaths ' + S.run.deaths;
     if (S.run.total) right += '  * ' + S.run.secured.size + '/' + S.run.total;
     if (G.Settings.showTimer) right += '  ' + G.fmtTime(S.run.time);
@@ -338,6 +487,8 @@ G.Play = (function () {
     let left = (S.fromEditor ? 'TEST ' : '') + (own ? G.Levels.title(S.level) : S.level.name);
     const n = S.level.rooms.length;
     if (n > 1) left += '  room ' + (S.roomIndex + 1) + '/' + n;
+    if (other.left != null) left = other.left;
+    if (other.right != null) right = other.right;
     const maxLeft = cols - right.length - 4;
     if (left.length > maxLeft) left = left.slice(0, Math.max(0, maxLeft - 1)) + '~';
     R.text(1, 0, left, K.textDim);
@@ -356,17 +507,19 @@ G.Play = (function () {
       'dashes ' + (p.maxDashes(S.world) === Infinity ? 'inf' : p.dashes) + '  stamina ' + p.stamina.toFixed(0),
       'fps ' + G.Game.fps.toFixed(0) + '  room ' + (S.roomIndex + 1) + '/' + S.level.rooms.length + '  [ ] skip',
     ];
-    R.fillCells(1, 2, 34, lines.length, 'rgba(11,13,18,0.85)');
+    R.fillCells(1, 2, 34, lines.length, G.bgA(0.85));
     lines.forEach((l, i) => R.text(1, 2 + i, l, K.good));
     R.setView(S.camX, S.camY, 0, 0);
-    R.ctx.save();
-    R.ctx.beginPath(); R.ctx.rect(0, CFG.VIEW_TOP * R.ch, R.viewW(), R.viewH()); R.ctx.clip();
+    R.clipView();
     R.debugRect(p.x, p.y, p.w, p.h, '#ff00ff');
     R.ctx.restore();
   }
 
+  // to a menu (pause, the stats screen...): the lifetime counts are saved
+  function leave() { G.Stats.flush(); }
+
   return {
-    enter, update, draw, retryRoom,
+    enter, update, draw, retryRoom, leave, quit, plugins,
     get state() { return S; },
   };
 })();
@@ -406,6 +559,7 @@ G.Game = (function () {
       let n = 0;
       while (acc >= G.CFG.DT && n < G.CFG.MAX_STEPS) {
         G.Input.step();
+        if (G.Party) G.Party.update(G.CFG.DT);   // races: the invitation can be answered anywhere
         scene.update();
         acc -= G.CFG.DT;
         n++;
@@ -434,6 +588,7 @@ G.Game = (function () {
 
   function boot() {
     G.loadSettings();
+    if (G.Cosmetics.applyTheme) G.Cosmetics.applyTheme();
     G.Cosmetics.check();   // achievements earned by progress from before (or a new achievement)
     G.Binds.load();
     G.Render.init(document.getElementById('screen'));
@@ -477,7 +632,7 @@ G.Game = (function () {
 
   // run n simulation steps right now (used by automated checks)
   function step(n) {
-    for (let i = 0; i < (n || 1); i++) { G.Input.step(); scene.update(); }
+    for (let i = 0; i < (n || 1); i++) { G.Input.step(); if (G.Party) G.Party.update(G.CFG.DT); scene.update(); }
     alpha = 1;
     draw();
   }

@@ -23,8 +23,9 @@ G.Net = (function () {
   const LIST_EVERY = 4;             // refresh the public games list this often, while the screen is open
   const KEEP_AWAKE = 240;           // in a game: poke the server now and then so it never dozes off
   // Others' effects (dust, dash, death), sent along with 'st': kind -> how many numbers follow.
-  // u = dust (x, y, count, direction), b = dash burst (x, y, dx, dy), t = dash trail (x, y, sx, sy), x = death (x, y)
-  const FX_ARGS = new Map([['u', 4], ['b', 4], ['t', 4], ['x', 2]]);
+  // u = dust (x, y, count, direction), b = dash burst (x, y, dx, dy), t = dash trail (x, y, sx, sy), x = death (x, y),
+  // r = respawn (x, y). (Older games skip the kinds they don't know.)
+  const FX_ARGS = new Map([['u', 4], ['b', 4], ['t', 4], ['x', 2], ['r', 2]]);
   const FX_MAX = 24;                // effects in one update (and queued per player)
   const NOPE = {
     'no-room': (code) => (official() || mode !== 'p2p' ? 'There is no game with the code ' + code + '. Check the code?'
@@ -187,7 +188,6 @@ G.Net = (function () {
     if (status === 'on') sendLook();
     return true;
   }
-  function setPublic(v) { setHostKind(v ? 'public' : 'private'); }
   function lookChanged() { if (status === 'on') sendLook(); }    // Options changed your color
 
   // ---------- connection ----------
@@ -450,7 +450,8 @@ G.Net = (function () {
         id, name: '', color: '', lv: null, ln: '', r: 0, rn: '', snaps: [], rx: null, ry: null, dead: false, deaths: 0,
         sx: 1, sy: 1, lean: 0,      // squash, stretch and slant, like your own @
         look: null, tired: false,   // their @'s color right now (null: their primary color), low stamina
-        cos: null, facing: 1,       // their cosmetics ({a, d, s}: G.Cosmetics.fromWire), the way they face
+        cos: null, facing: 1,       // their cosmetics ({a, d, t, u, r, s}: G.Cosmetics.fromWire), the way they face
+        dash: [0, 0],               // the direction of their last dash (for its trail)
         fxq: [],                    // their effects, played when the ghost gets there: { t, k, a: [numbers] }
         known: false, noticeT: -99, // level notices: not for their first update; at most one per 3 s
         drawX() { return this.rx; }, drawY() { return this.ry; },
@@ -519,12 +520,16 @@ G.Net = (function () {
     replaying = true;               // (so these don't count as your own effects)
     const look = p.look || p.color;  // (their @'s color then: e.g. the secondary one in a dash)
     const cos = p.cos || {};
+    const col = { look, primary: p.color, secondary: cos.s || look };
+    const who = { cos, col };        // their cosmetics, not yours
+    const unit = (v) => G.clamp(v, -1, 1);
     try {
       for (const { k, a } of due) {
-        if (k === 'u') fx.dust(a[0], a[1], Math.round(G.clamp(a[2], 1, 8)), G.clamp(a[3], -2, 2));
-        else if (k === 'b') fx.dashBurst(a[0], a[1], a[2], a[3], look);
-        else if (k === 't') fx.trail({ x: a[0], y: a[1] + CFG.CELL / 2, w: 0, h: 0, sx: G.clamp(a[2], 0.2, 3), sy: G.clamp(a[3], 0.2, 3) }, look);
-        else if (k === 'x') fx.death(a[0], a[1], { look, primary: p.color, secondary: cos.s || look }, cos.d);   // their death effect
+        if (k === 'u') fx.dust(a[0], a[1], Math.round(G.clamp(a[2], 1, 8)), G.clamp(a[3], -2, 2), who);
+        else if (k === 'b') { p.dash = [unit(a[2]), unit(a[3])]; fx.dashBurst(a[0], a[1], p.dash[0], p.dash[1], look, who); }
+        else if (k === 't') fx.trail({ x: a[0], y: a[1] + CFG.CELL / 2, w: 0, h: 0, sx: G.clamp(a[2], 0.2, 3), sy: G.clamp(a[3], 0.2, 3), dashDirX: p.dash[0], dashDirY: p.dash[1] }, look, who);
+        else if (k === 'x') fx.death(a[0], a[1], col, cos.d);
+        else if (k === 'r') fx.spawn(a[0], a[1], col, cos.r);
       }
     } finally { replaying = false; }
   }
@@ -555,11 +560,12 @@ G.Net = (function () {
   const isMuted = (p) => muted.has(p.id);
 
   // ---------- what we send ----------
-  // Levels are matched by content: the game's own by their id (b: main ones, u: community ones),
+  // Levels are matched by content: the game's own by their id (b: main ones, x: mirrored, u: community
+  // ones), a daily challenge by its day (d:), a tower by its seed (t:),
   // others by a hash of their maps,
   // so two players with the same custom level see each other in it.
   function levelKey(level, key) {
-    if (key && /^[bu]:/.test(key)) return key;
+    if (key && /^[buxdt]:/.test(key)) return key;
     const s = JSON.stringify((level.rooms || []).map(r => r.map));
     let h = 0x811c9dc5;
     for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
@@ -646,7 +652,8 @@ G.Net = (function () {
   function event(e) { if (status === 'on') send(Object.assign({ t: 'ev' }, e)); }
   function onEvent(m) {
     const p = players.get(m.id);
-    if (!p || m.k !== 'finish') return;
+    if (!p) return;
+    if (m.k !== 'finish') { if (G.Party) G.Party.onEvent(m, p); return; }   // emotes, races (js/party.js)
     say(p.name + ' finished ' + (hiddenLevel(p.lv) ? 'something secret' : cleanText(m.ln, 26)) + ' in ' + G.fmtTime(+m.time) + (m.assisted ? ' (assist)' : ''), p.color, 8);
   }
   function chatPrompt() {
@@ -717,7 +724,8 @@ G.Net = (function () {
       if (!G.Levels.allowed(own)) { say(p.name + " is in a level you haven't unlocked", K.warn); return; }
       return play(own, p.lv, p.lv, p.r);
     }
-    if (p.lv.startsWith('b:')) { say(p.name + ' is in a level this version of the game does not have', K.warn); return; }
+    if (/^[dt]:/.test(p.lv)) { say(p.name + ' is in ' + (p.lv[0] === 'd' ? 'a daily challenge' : 'a tower') + ': start it from the title screen', K.textDim); return; }
+    if (/^[bx]:/.test(p.lv)) { say(p.name + ' is in a level this version of the game does not have', K.warn); return; }
     const mine = G.Custom.list().find(l => levelKey(l, 'c:' + l.id) === p.lv);
     if (mine) return play(mine, 'c:' + mine.id, p.lv, p.r);
     if (received.has(p.lv)) return play(received.get(p.lv), 'm:' + p.lv, p.lv, p.r);
@@ -729,7 +737,7 @@ G.Net = (function () {
     const S = G.Play.state;
     const reply = { t: 'lvdata', to: m.id | 0, lv: m.lv };
     // the main levels are in everyone's game: never sent (that would skip their locks)
-    if (typeof m.lv !== 'string' || m.lv.startsWith('b:')) { reply.err = 'not a shared level'; send(reply); return; }
+    if (typeof m.lv !== 'string' || /^[bxdt]:/.test(m.lv)) { reply.err = 'not a shared level'; send(reply); return; }
     if (!S.level || S.netKey !== m.lv) { reply.err = 'they moved on'; send(reply); return; }
     reply.level = {
       name: S.level.name,
@@ -780,7 +788,7 @@ G.Net = (function () {
     const list = max ? feed.slice(-max) : feed;
     list.forEach((f, i) => {
       const a = G.clamp(f.t / 0.6, 0, 1);
-      R.fillCells(col, row + i, f.text.length + 2, 1, 'rgba(11,13,18,' + (0.75 * a).toFixed(2) + ')');
+      R.fillCells(col, row + i, f.text.length + 2, 1, G.bgA(0.75 * a));
       R.text(col + 1, row + i, f.text, f.color, a);
     });
   }
@@ -792,7 +800,7 @@ G.Net = (function () {
     const chat = G.Binds.get().chat.length ? '  ' + G.Binds.first('chat') + ' chat' : '';
     const tag = status === 'on' ? room.code + '  ' + (players.size + 1) + ' online' + chat : 'reconnecting...';
     const row = CFG.VIEW_TOP + CFG.VIEW_ROWS - 1;
-    R.fillCells(CFG.VIEW_COLS - tag.length - 2, row, tag.length + 2, 1, 'rgba(11,13,18,0.7)');
+    R.fillCells(CFG.VIEW_COLS - tag.length - 2, row, tag.length + 2, 1, G.bgA(0.7));
     R.textRight(CFG.VIEW_COLS - 1, row, tag, status === 'on' ? K.good : K.warn, 0.8);
   }
   const kind = () => (room.p2p ? 'peer-to-peer' : room.public ? 'public' : 'private');
@@ -810,7 +818,7 @@ G.Net = (function () {
   }
 
   return {
-    conf, setName, setPublic, hostKind, setHostKind, p2pOk, lookChanged, myColor, host, join, leave, tick, othersIn, levelKey,
+    conf, setName, hostKind, setHostKind, p2pOk, lookChanged, myColor, host, join, leave, tick, othersIn, levelKey,
     event, chatPrompt, goTo, where, say, drawFeed, drawHud, statusText, mute, isMuted, recordFx,
     isHost: (p) => !!(room && room.p2p && p && p.id === 1),    // peer-to-peer: the host always has id 1
     server, refreshGames, gamesText, inviteLink, copyInvite, official, p2pPrefix,
@@ -843,18 +851,6 @@ G.Net = (function () {
   const LAYOUT = { 3: { status: 7, head: 10, top: 11, rows: 5 }, 4: { status: 8, head: 11, top: 12, rows: 4 } };
   // what Host makes, as left/right on its row switches it (see G.Net.hostKind)
   const KINDS = ['private', 'public', 'p2p'], KIND_LABEL = { private: 'private', public: 'public', p2p: 'peer-to-peer' };
-  // split a line at spaces so it fits in w columns
-  function wrap(s, w) {
-    const out = [];
-    while (s.length > w) {
-      let cut = s.lastIndexOf(' ', w);
-      if (cut <= 0) cut = w;
-      out.push(s.slice(0, cut));
-      s = s.slice(cut).trimStart();
-    }
-    out.push(s);
-    return out;
-  }
 
   const scene = {
     enter(arg) {
@@ -866,7 +862,7 @@ G.Net = (function () {
       N.refreshGames(true);
     },
     leaveTo() {
-      if (this.back === 'pause') G.Game.setScene('pause', { keep: true });
+      if (this.back === 'pause') G.Game.setScene('pause');
       else G.Game.setScene('title');
     },
     flash(m) { this.msg = m; this.msgT = 3.5; },
@@ -984,7 +980,7 @@ G.Net = (function () {
         color = st === 'on' ? K.good : st === 'reconnecting' ? K.warn : K.accent;
       }
       if (N.inGame && N.room) lines.push('friends join with the code ' + N.room.code);
-      const wrapped = [].concat(...lines.map(l => wrap(l, COLS - 4))).slice(0, 2);
+      const wrapped = [].concat(...lines.map(l => G.UI.wrap(l, COLS - 4))).slice(0, 2);
       wrapped.forEach((l, i) => r.textCenter(L.status + i, l, i && N.inGame ? K.accent : color));
 
       if (N.inGame) {

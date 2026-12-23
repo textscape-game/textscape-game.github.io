@@ -43,6 +43,8 @@
       };
       inp.click();
     },
+    // how far a wheel event moved, in pixels (some browsers count in lines or pages)
+    wheelPx: (e) => e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 600 : 1),
   };
   window.addEventListener('DOMContentLoaded', () => {
     document.getElementById('modalClose').addEventListener('click', () => G.UI.closeModal());
@@ -87,6 +89,8 @@
   }
   function entryInsert(s) { entry.value = (entry.value + G.toAscii(s)).slice(0, entry.max); }
   G.UI.drawOverlay = function () {
+    drawPopup();
+    if (G.Party) G.Party.draw();   // a race's invitation
     if (!entry) return;
     const r = R(), row = ROWS - 5, w = COLS - 4;
     if (entry.opts.draw) entry.opts.draw(row);
@@ -107,7 +111,7 @@
     document.getElementById('screen').addEventListener('wheel', (e) => {
       if (!entry || !entry.opts.wheel) return;
       e.preventDefault();
-      entry.opts.wheel(e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 600 : 1));   // lines, pages -> pixels
+      entry.opts.wheel(G.UI.wheelPx(e));
     }, { passive: false });
   });
 
@@ -223,6 +227,8 @@
   G.GroupMenu = GroupMenu;
 
   // ---------- big title text ----------
+  // The logo's letters are made of small '#'s, closer together than the text grid and each on a
+  // tile of its own shade, so every stroke reads as one solid line.
   const FONT5 = {
     T: ['#####', '  #  ', '  #  ', '  #  ', '  #  '],
     E: ['#####', '#    ', '#### ', '#    ', '#####'],
@@ -242,22 +248,45 @@
     return rows.map(r => r.replace(/\s+$/, ''));
   }
   const LOGO = bigText(CFG.TITLE);
+  const LOGO_W = Math.max(...LOGO.map(r => r.length));
+  const LOGO_DOTS = [];   // [x, y] of every '#'
+  LOGO.forEach((line, y) => { for (let x = 0; x < line.length; x++) if (line[x] !== ' ') LOGO_DOTS.push([x, y]); });
 
-  function drawLogo(row, t) {
-    const w = Math.max(...LOGO.map(r => r.length));
-    const col = Math.floor((COLS - w) / 2);
-    const band = (t * 22) % (w + 40) - 10; // a shine that sweeps across now and then
-    // top to bottom: the primary color blending into the secondary one
-    const colors = LOGO.map((_, y) => G.mixColor(K.accent, K.accent2, y / (LOGO.length - 1)));
-    LOGO.forEach((line, y) => {
-      for (let x = 0; x < line.length; x++) {
-        if (line[x] === ' ') continue;
-        const shine = Math.abs(x + y * 0.6 - band) < 1;
-        R().glyphPx(shine ? '@' : '#', shine ? '#ffffff' : colors[y], (col + x) * R().cw, (row + y) * R().ch);
-      }
-    });
+  let logoTheme = null, logoColors = null;   // worked out again when your colors change
+  function logoPalette() {
+    const th = G.theme();
+    if (th !== logoTheme) {
+      logoTheme = th;
+      // top to bottom: the primary color blending into the secondary one
+      const face = LOGO.map((_, y) => G.mixColor(th.accent, th.accent2, y / (LOGO.length - 1)));
+      const lit = face.map(c => G.mixColor(c, '#ffffff', 0.65));
+      logoColors = {
+        face, lit, under: face.map(c => G.mixColor(K.bg, c, 0.38)), underLit: lit.map(c => G.mixColor(K.bg, c, 0.45)),
+        shadow: G.mixColor(K.bg, th.accent, 0.2),
+      };
+    }
+    return logoColors;
   }
 
+  // row: its top (it is under 3 rows tall); t: seconds
+  function drawLogo(row, t) {
+    const r = R(), ctx = r.ctx, cw = r.cw, ch = r.ch, col = logoPalette();
+    const w = Math.max(2, Math.round(cw * 0.75)), h = Math.max(3, Math.round(ch * 0.57));   // one '#' and its tile
+    const x0 = Math.floor((COLS * cw - LOGO_W * w) / 2), y0 = row * ch;
+    const sx = Math.max(1, Math.round(cw * 0.22)), sy = Math.max(1, Math.round(ch * 0.15));
+    const band = (t * 9) % (LOGO_W + 70) - 8;   // a slow shine that sweeps across now and then
+    ctx.fillStyle = col.shadow;
+    for (const [x, y] of LOGO_DOTS) ctx.fillRect(x0 + x * w + sx, y0 + y * h + sy, w, h);
+    for (const [x, y] of LOGO_DOTS) {
+      const shine = Math.abs(x + y * 0.8 - band) < 2;
+      ctx.fillStyle = (shine ? col.underLit : col.under)[y];
+      ctx.fillRect(x0 + x * w, y0 + y * h, w, h);
+      r.glyphPx('#', (shine ? col.lit : col.face)[y], x0 + x * w + (w - cw) / 2, y0 + y * h + (h - ch) / 2);
+    }
+  }
+
+  // a medal as a small colored letter, for the level's best time (js/ghost.js)
+  const medalOf = (key) => (G.Medals ? G.Medals.of(key, G.Progress.get(key).best) : null);
   function levelInfo(key, level) {
     const pr = G.Progress.get(key);
     const total = G.Level.countCollectibles(level);
@@ -268,17 +297,85 @@
   }
 
   // ---------- title ----------
+  // The logo, the menu on the left, a little room that plays itself on the right, and your progress
+  // below.
+  const MENU_ROWS = [6, 7, 8, 9, 11, 12, 13, 15, 16];   // the menu items' rows, in groups
+  const BAR = { col: 2, w: 19 };                     // behind the chosen one
+  const FRAME = { col: 22, row: 5, w: 32, h: 13 };   // the scene is inside its border: 30 x 11 cells
+  // the scene: its room, and the keys that play it (js/demo.js)
+  const SCENE_ROOM = { map: [
+    '                              ',
+    '                              ',
+    '                          *   ',
+    '                              ',
+    '                            ##',
+    '                    +       ##',
+    '                            ##',
+    '                            ##',
+    ' @                        T ##',
+    '#######    #######    ########',
+    '#######^^^^#######^^^^########',
+  ] };
+  const SCENE_DEMO = { loop: 60, keys: [
+    [70, ''],
+    [24, 'R'], [20, 'Rj'], [18, 'R'], [48, ''],                  // over the first spikes
+    [12, 'R'], [12, 'Rj'], [1, 'Rx'], [9, 'R'], [46, ''],        // jump and dash over the next, through the crystal
+    [16, 'R'], [16, ''], [1, 'Rx'], [20, 'R'],                   // the spring, the collectible, and out
+  ] };
+  const FADE = 18;   // frames the scene takes to fade in and out
+  const sceneView = { room: null, player: null, world: null, fx: null, camX: 0, camY: 0, ox: 0, oy: 0, time: 0, alpha: 1, hidePlayer: false };
+
+  // a few faint dots that drift slowly past behind everything
+  const DOTS = [];
+  for (let i = 0; i < 56; i++) {
+    DOTS.push({
+      x: G.hash2(i, 11) * COLS, row: Math.floor(G.hash2(i, 23) * (FRAME.row + FRAME.h)), speed: 0.08 + 0.25 * G.hash2(i, 37),
+      ch: ['.', '.', "'", '`'][i % 4], phase: G.hash2(i, 41) * 6.28,
+    });
+  }
+  function drawDots(t) {
+    const r = R();
+    for (const d of DOTS) {
+      const x = ((d.x - t * d.speed) % COLS + COLS) % COLS;
+      if (x < BAR.col + BAR.w && d.row >= MENU_ROWS[0] && d.row <= MENU_ROWS[MENU_ROWS.length - 1]) continue;   // (not in the menu)
+      r.glyphPx(d.ch, K.bgDot, x * r.cw, d.row * r.ch, 0.45 + 0.3 * Math.sin(t * 0.9 + d.phase));
+    }
+  }
+
+  // your progress as one line: [[text, color], ...]. (The main levels only.)
+  function progressLine() {
+    const s = G.Levels.secret(), all = G.ACHIEVEMENTS || [];
+    const got = all.filter(a => G.Cosmetics.earned(a.id)).length;
+    if (!s.beaten && !s.stars && !got) return [['new here? press Enter to play', K.accent]];
+    return [
+      ['beaten ', K.textDim], [s.beaten + '/' + s.levels, K.accent],
+      ['     * ', K.collectible], [s.stars + '/' + s.allStars, K.accent],
+      ['     achievements ', K.textDim], [got + '/' + all.length, K.accent],
+    ];
+  }
+
   const title = {
     enter() {
       this.t = 0;
+      this.bar = null;    // the highlight's row, as it slides
+      this.info = null;   // the progress line (worked out once per visit)
+      if (this.demo) this.demo.restart();
       this.menu = new Menu([
         { label: 'Play', action: () => G.Game.setScene('select', { mode: 'play' }) },
+        { label: 'Daily challenge', action: () => G.Game.setScene('daily') },
+        { label: 'Endless climb', action: () => G.Game.setScene('climb') },
         { label: 'Multiplayer', action: () => G.Game.setScene('multi', { back: 'title' }) },
         { label: 'Level editor', action: () => G.Game.setScene('select', { mode: 'edit' }) },
         { label: 'Cosmetics', action: () => G.Game.setScene('cosmetics', { back: 'title' }) },
+        { label: 'Achievements', action: () => G.Game.setScene('achievements', { back: 'title' }) },
         { label: 'Options & assist', action: () => G.Game.setScene('options', { back: 'title' }) },
         { label: "What's new", action: () => G.Game.setScene('news', { back: 'title' }) },
       ]);
+    },
+    // the player of the live scene (made when first needed)
+    scene() {
+      if (!this.demo && G.Demo) this.demo = G.Demo.runner(SCENE_ROOM, SCENE_DEMO, { fx: true });
+      return this.demo;
     },
     update() {
       if (G.Move.ready) { G.Game.setScene('move'); return; }   // saves from the old address: ask first
@@ -286,28 +383,70 @@
         G.News.checked = true;
         if (G.News.unseen()) { G.Game.setScene('news', { back: 'title' }); return; }
       }
-      this.t += CFG.DT; this.menu.update();
+      this.t += CFG.DT;
+      const demo = this.scene();
+      if (demo) demo.update();
+      if (G.Seasons) G.Seasons.titleUpdate(CFG.DT, I().events);   // snow, bats, hidden codes (js/seasons.js)
+      if (G.Game.current !== title) return;
+      this.menu.update();
+      const to = MENU_ROWS[this.menu.sel];
+      this.bar = this.bar == null ? to : this.bar + (to - this.bar) * Math.min(1, CFG.DT * 22);
     },
+    // (also drawn behind the What's new box and the saves question, when update may not have run)
     draw() {
-      drawLogo(3, this.t);
-      R().textCenter(9, 'an ASCII precision platformer', K.textDim);
-      this.menu.draw(11, 18);
-      if (G.Net && G.Net.connected) R().textCenter(17, G.Net.statusText(), K.good);
-      // a tiny running @ along the bottom
-      const x = (this.t * 9) % (COLS + 6) - 3;
-      const bounce = Math.abs(Math.sin(this.t * 6)) * 0.6;
-      const me = G.Settings.color || K.player;
-      R().glyphPx('@', me, x * R().cw, (18 - bounce) * R().ch);
-      for (let i = 1; i < 4; i++) R().glyphPx('@', me, (x - i * 0.8) * R().cw, (18 - bounce) * R().ch, 0.3 / i);
-      for (let c = 0; c < COLS; c++) R().glyphPx(c % 7 === 3 ? '^' : '#', c % 7 === 3 ? K.spike : K.wallInner, c * R().cw, 19 * R().ch);
-      R().textCenter(21, 'arrows + ' + G.Binds.first('jump') + ' / Enter to choose', K.textDim);
+      const t = this.t || 0;
+      drawDots(t);
+      drawLogo(1, t);
+      this.drawScene(t);
+      if (this.menu) this.drawMenu();
+      this.drawFooter();
+      if (G.Seasons) G.Seasons.drawTitle(R(), t);
+    },
+    drawMenu() {
+      const r = R(), sel = this.menu.sel;
+      const y = Math.round((this.bar == null ? MENU_ROWS[sel] : this.bar) * r.ch);
+      r.ctx.fillStyle = K.paletteSel;
+      r.ctx.fillRect(BAR.col * r.cw, y, BAR.w * r.cw, r.ch);
+      r.ctx.fillStyle = K.accent;
+      r.ctx.fillRect(BAR.col * r.cw, y, Math.max(2, Math.round(r.cw * 0.2)), r.ch);
+      this.menu.items.forEach((it, i) => {
+        const row = MENU_ROWS[i], on = i === sel;
+        if (on) r.text(BAR.col, row, '>', K.accent);
+        r.text(BAR.col + 2, row, i ? it.label : it.label.toUpperCase(), on ? K.accent : K.text);
+      });
+    },
+    drawScene(t) {
+      const r = R(), ctx = r.ctx;
+      r.box(FRAME.col, FRAME.row, FRAME.w, FRAME.h, K.box);
+      const demo = this.scene();
+      if (!demo) return;
+      const col = FRAME.col + 1, row = FRAME.row + 1, w = FRAME.w - 2, h = FRAME.h - 2;
+      const v = sceneView;
+      v.room = demo.room; v.player = demo.player; v.world = demo.world; v.fx = demo.fx;
+      v.ox = col * r.cw; v.oy = (row - CFG.VIEW_TOP) * r.ch;
+      v.time = t; v.hidePlayer = !!demo.gone;
+      v.alpha = demo.blend(G.Game.scene === 'title' ? G.Game.alpha : 1);
+      ctx.save();
+      ctx.beginPath(); ctx.rect(col * r.cw, row * r.ch, w * r.cw, h * r.ch); ctx.clip();
+      r.drawWorld(v);   // (the room as a level shows it, with your colors and what you wear)
+      ctx.restore();
+      const dark = 1 - Math.min(demo.loops ? demo.frame : FADE, demo.endAt - demo.frame) / FADE;
+      if (dark > 0) r.fillCells(col, row, w, h, G.bgA(Math.min(1, dark)));
+    },
+    drawFooter() {
+      const r = R();
+      const line = this.info || (this.info = progressLine());
+      let col = Math.floor((COLS - line.reduce((n, q) => n + q[0].length, 0)) / 2);
+      for (const [s, c] of line) { r.text(col, 19, s, c); col += s.length; }
+      if (G.Net && G.Net.connected) r.textCenter(20, G.Net.statusText().slice(0, COLS), K.good);
+      r.textCenter(21, 'arrows + ' + G.Binds.first('jump') + ' / Enter to choose', K.textDim);
       if (G.builtinProblems && G.builtinProblems.length) {
-        R().text(0, 0, ('! ' + G.builtinProblems.length + ' level problem(s): ' + G.builtinProblems[0]).slice(0, COLS), K.error);
+        r.text(0, 0, ('! ' + G.builtinProblems.length + ' level problem(s): ' + G.builtinProblems[0]).slice(0, COLS), K.error);
       }
       // the bottom line: why saves may be missing
-      if (!G.Store.available()) R().textCenter(ROWS - 1, 'storage unavailable: progress will not be saved', K.warn);
-      else if (G.Store.failed()) R().textCenter(ROWS - 1, 'could not save: browser storage is full or blocked', K.warn);
-      else if (G.devLocal()) R().textCenter(ROWS - 1, 'local copy: saves here are separate from the website', K.textDim);
+      if (!G.Store.available()) r.textCenter(ROWS - 1, 'storage unavailable: progress will not be saved', K.warn);
+      else if (G.Store.failed()) r.textCenter(ROWS - 1, 'could not save: browser storage is full or blocked', K.warn);
+      else if (G.devLocal()) r.textCenter(ROWS - 1, 'local copy: saves here are separate from the website', K.textDim);
     },
   };
 
@@ -331,6 +470,21 @@
       pages.push({ name: 'Levels ' + (a + 1) + '-' + (a + part.length), foot, items: () => {
         const out = part.map(row);
         if (last && L.gauntletVisible()) out.push({ header: true, label: '' }, row(G.SECRET_LEVEL));
+        return out;
+      } });
+    }
+    // the same levels turned left to right: each opens once the normal one is beaten
+    const turned = (lv) => {
+      const m = L.mirrorOf(lv), key = L.mirrorKey(lv);
+      return L.allowed(m)
+        ? { label: L.title(m), key, info: () => levelInfo(key, m), action: () => start(m, key) }
+        : { label: L.title(m), key, dim: true, info: () => 'locked', action: () => select.flash('Beat the normal ' + lv.name + ' without assists first.') };
+    };
+    for (let a = 0; a < main.length; a += L.PAGE) {
+      const part = main.slice(a, a + L.PAGE), last = a + L.PAGE >= main.length;
+      pages.push({ name: 'Mirror ' + (a + 1) + '-' + (a + part.length), items: () => {
+        const out = part.map(turned);
+        if (last && G.SECRET_LEVEL && L.beaten(G.SECRET_LEVEL)) out.push({ header: true, label: '' }, turned(G.SECRET_LEVEL));
         return out;
       } });
     }
@@ -370,7 +524,7 @@
       const items = [];
       const custom = G.Custom.list();
       if (this.mode === 'play') {
-        items.push(...this.pages[this.page].items(this));
+        items.push(...this.pages[this.page].items());
       } else {
         items.push({ label: '[+] new empty level', action: () => { const l = G.Custom.create(null, 'Level ' + (G.Custom.list().length + 1)); G.Game.setScene('editor', { levelId: l.id, roomIdx: 0 }); } });
         if (custom.length) {
@@ -414,6 +568,8 @@
       if (inp.hit.back) { G.Game.setScene('title'); return; }
       const it = this.menu.items[this.menu.sel];
       for (const ev of inp.events) {
+        if (this.mode === 'play' && !ev.repeat && ev.code === 'KeyG' && it && it.key) { G.Ghosts.copy(it.key); return; }
+        if (this.mode === 'play' && !ev.repeat && ev.code === 'KeyV') { G.Ghosts.paste(); return; }
         if (ev.code === 'Delete' && it && it.id) {
           if (this.delArm === it.id) {
             G.Custom.remove(it.id);
@@ -456,10 +612,12 @@
         const name = it.label.length > 32 ? it.label.slice(0, 31) + '~' : it.label;
         R().text(5, row, name, sel ? K.accent : (it.dim ? K.textDim : K.text));
         if (info) R().textRight(COLS - 3, row, info, sel ? K.text : K.textDim);
+        const medal = play && it.key ? medalOf(it.key) : null;
+        if (medal) R().text(COLS - 5 - info.length, row, 'o', K[medal]);
       }
       if (this.scroll > 0) R().text(COLS - 3, top, '^', K.textDim);
       if (this.scroll + visible < items.length) R().text(COLS - 3, top + visible - 1, 'v', K.textDim);
-      const hint = this.msgT > 0 ? this.msg : (play ? 'Enter play   left/right page   Esc back' : 'Enter edit   Esc back');
+      const hint = this.msgT > 0 ? this.msg : (play ? 'Enter play  left/right page  G/V copy/paste a ghost' : 'Enter edit   Esc back');
       R().textCenter(ROWS - 2, hint.slice(0, COLS), this.msgT > 0 ? K.warn : K.textDim);
     },
   };
@@ -492,6 +650,8 @@
           toggle('Show controls bar', 'showBar', 'The bottom line in a level: the keys you play with.'),
           toggle('Show exit arrows', 'showExits'),
           toggle('Screen shake', 'screenShake'),
+          { label: 'Ghost', note: 'To race against. Paste a friend\'s in the level list.', value: () => G.GHOSTS[S().ghost],
+            change: (d) => { const g = Object.keys(G.GHOSTS); S().ghost = g[(g.indexOf(S().ghost) + d + g.length) % g.length]; save(); } },
           toggle('Dash/grab counter', 'counter', 'How many dashes and grab jumps you have left.'),
           { label: 'Counter position', note: 'Above you: for a moment after a dash or grab jump.', dim: () => !S().counter,
             value: () => G.COUNTER_SPOTS[S().counterAt],
@@ -510,7 +670,7 @@
           { label: 'Export saves', note: 'Settings, keys, progress and your levels, in one file.', action: () => this.exportSaves() },
           { label: 'Import saves', note: 'Adds levels and progress. It never deletes any.', action: () => this.importSaves() },
           { label: 'Reset progress', action: () => {
-            if (this.resetArm) { G.Progress.reset(); this.resetArm = false; this.msg = 'Progress reset.'; }
+            if (this.resetArm) { G.Progress.reset(); G.SaveFile.resetRecords(); this.resetArm = false; this.msg = 'Progress reset.'; }
             else { this.resetArm = true; this.msg = 'Choose again to erase best times and collectibles.'; }
           } },
         ] },
@@ -547,9 +707,7 @@
       if (this.back === 'pause') { G.Play.draw(); R().box(6, 0, COLS - 12, ROWS); }
       // the title is a caption on the top row (over the box's border when opened from pause); the
       // rows go from row 2 to 21 (scrolling when the open groups make more), then the message line
-      const title = ' OPTIONS & ASSIST ';
-      R().fillCells(Math.floor((COLS - title.length) / 2), 0, title.length, 1, K.bg);
-      R().titleCenter(0, title);
+      R().caption(0, ' OPTIONS & ASSIST ');
       this.menu.draw(2, ROWS - 4, 10, 31);
       const cf = G.Binds.conflicts(), row = ROWS - 2, it = this.menu.items[this.menu.sel];
       if (this.msg) R().textCenter(row, this.msg.slice(0, COLS - 2), K.warn);
@@ -563,15 +721,17 @@
   // ---------- pause ----------
   const pause = {
     enter() {
-      const st = G.Play.state;
-      this.menu = new Menu([
+      const st = G.Play.state, mode = st.mode;   // (the daily challenge, the climb, a race: G.Play's modes)
+      const items = [
         { label: 'Resume', action: () => G.Game.setScene('play', { resume: true }) },
-        { label: 'Retry room', action: () => { G.Game.setScene('play', { resume: true }); G.Play.retryRoom(); } },
+        { label: (mode && mode.again) || 'Retry room', action: () => { G.Game.setScene('play', { resume: true }); G.Play.retryRoom(); } },
         { label: 'Options & assist', action: () => G.Game.setScene('options', { back: 'pause' }) },
         { label: 'Cosmetics', action: () => G.Game.setScene('cosmetics', { back: 'pause' }) },
+        { label: 'Achievements', action: () => G.Game.setScene('achievements', { back: 'pause' }) },
         { label: 'Multiplayer', action: () => G.Game.setScene('multi', { back: 'pause' }) },
-        { label: 'Edit this level', action: () => {
+        { label: 'Edit this level', edit: true, action: () => {
           const key = st.key;
+          G.Play.quit();
           if (key.startsWith('c:')) {
             G.Game.setScene('editor', { levelId: key.slice(2), roomIdx: st.roomIndex });
           } else {
@@ -579,8 +739,14 @@
             G.Game.setScene('editor', { levelId: l.id, roomIdx: st.roomIndex, msg: COPY_NOTE });
           }
         } },
-        { label: 'Quit to level select', action: () => G.Game.setScene('select', { mode: 'play', at: st.key }) },
-      ]);
+        { label: (mode && mode.leaveLabel) || 'Quit to level select', action: () => {
+          G.Play.quit();
+          if (mode && mode.leave) mode.leave(st); else G.Game.setScene('select', { mode: 'play', at: st.key });
+        } },
+      ];
+      if (mode) items.splice(items.findIndex(i => i.edit), 1);
+      if (G.Party && G.Party.canStart()) items.splice(2, 0, { label: 'Race the others', action: () => G.Game.setScene('race') });
+      this.menu = new Menu(items);
     },
     update() {
       if (I().hit.pause) { G.Game.setScene('play', { resume: true }); return; }
@@ -588,17 +754,17 @@
     },
     draw() {
       G.Play.draw();
-      R().box(15, 6, 26, 11);
+      R().box(15, 6, 26, this.menu.items.length + 4);
       R().titleCenter(7, 'PAUSED');
       this.menu.draw(9, 20);
     },
   };
 
   // ---------- cosmetics (js/cosmetics.js) ----------
-  // Your two colors and the cosmetics you wear, with a preview: your @ at 3 times the size, switching
-  // between its normal and its after-dash colors, and the death effect playing while that row is
-  // chosen. Left/right go through every cosmetic of a slot, locked ones too: a locked one shows in
-  // the preview but is never worn (leaving the row goes back to the one you wear).
+  // Your two colors, the cosmetics you wear and the shop, with a preview that plays the chosen row's
+  // effect in a loop. Left/right go through every cosmetic of a slot, the ones you don't have too: one
+  // shows in the preview but is never worn (leaving the row goes back to the one you wear). Only
+  // Enter, and then Enter again, buys: browsing never spends anything.
   // a hex color typed into the text box; empty puts the default back (scene.msg: what went wrong)
   const colorItem = (scene, label, key, note) => ({
     label, note, plain: true, value: () => G.Settings[key], swatch: () => G.Settings[key],
@@ -611,27 +777,32 @@
       if (G.Net) G.Net.lookChanged();   // others see the new color (the secondary goes with your cosmetics)
     }),
   });
-  const PV = { col: 34, row: 2, w: 20, h: 14 };   // the preview box
+  const PV = { col: 37, row: 2, w: 18, h: 14 };   // the preview box
   const PV_SIZE = 3, PV_FX = 1.5;                 // the @'s size in it, the death effect's
-  const SWAP = 1.5, DEATH_EVERY = 1.6, DEAD_FOR = 0.9;
+  const PV_MOVE = 2;                              // both, for the effects that need room to move
+  const SWAP = 1.5;                               // seconds in each of the two colors
+  // the preview's loops, in seconds: [how long one turn takes]
+  const LOOP = { death: 1.6, trail: 1.2, spawn: 1.6, dust: 1.1 };
+  const DEAD_FOR = 0.9, DASH = 0.2, DASH_X = 24, HOP = 0.45, HOP_UP = 20, GONE = 0.4;   // (X, UP: world units)
   const cosmetics = {
     enter(arg) {
       this.back = arg.back || 'title';
-      this.msg = ''; this.t = 0;
+      this.msg = ''; this.say = null; this.buyArm = null; this.t = 0;
       this.fx = new G.Particles();
-      this.deathT = 0; this.deadT = 0;
-      this.browse = { look: null, death: null };   // the one shown, when it isn't the one worn
+      this.restart();
+      this.browse = {};   // per slot: the one shown, when it isn't the one worn
       const slotItem = (label, slot) => ({
         label, slot, value: () => this.shown(slot).name,
-        dim: () => !G.Cosmetics.unlocked(this.shown(slot)),
+        dim: () => !G.Cosmetics.owned(this.shown(slot)),
         change: (d) => {
           const l = G.Cosmetics.list(slot), i = l.indexOf(this.shown(slot));
           const c = l[(i + d + l.length) % l.length];
           this.browse[slot] = c;
-          G.Cosmetics.equip(slot, c.id);   // (only when it's unlocked)
-          this.msg = '';
-          if (slot === 'death') this.deathT = 0;   // play it now
+          G.Cosmetics.equip(slot, c.id);   // (only when it's yours)
+          this.cancel();
+          this.restart();   // play it now
         },
+        action: () => this.buy(slot),
       });
       this.menu = new Menu([
         colorItem(this, 'Primary color', 'color', 'Your @ (others see it online), menus and titles.'),
@@ -639,32 +810,74 @@
         { header: true, label: '' },
         slotItem('On your @', 'look'),
         slotItem('Death effect', 'death'),
+        slotItem('Dash trail', 'trail'),
+        slotItem('Respawn effect', 'spawn'),
+        slotItem('Dust', 'dust'),
+        slotItem('Pet', 'pet'),
+        slotItem('Theme', 'theme'),
         { header: true, label: '' },
         { label: 'Back', action: () => this.leaveTo() },
       ]);
     },
     shown(slot) { return this.browse[slot] || G.Cosmetics.equipped(slot); },
     leaveTo() { G.Game.setScene(this.back === 'pause' ? 'pause' : 'title'); },
+    leave() { G.Cosmetics.applyTheme(); },   // (the one you wear, not the one you were looking at)
     item() { return this.menu.items[this.menu.sel]; },
+    cancel() { this.buyArm = null; this.say = null; this.msg = ''; },
+    restart() { this.fx.clear(); this.loopT = 0; this.dir = 1; },
+    // Enter on a shop item you don't have: the first asks, the second buys (and wears it)
+    buy(slot) {
+      const C = G.Cosmetics, c = this.shown(slot), price = C.price(c);
+      if (!price || C.owned(c)) return;
+      // (not price - balance: after Reset progress you can have spent more than you have now)
+      const spent = Object.keys(C.bought()).reduce((n, id) => n + C.price(id), 0);
+      const short = price + spent - C.income();
+      if (short > 0) { this.buyArm = null; this.say = ['Not enough: you need ' + short + ' more *.', K.warn]; return; }
+      if (this.buyArm !== c.id) { this.buyArm = c.id; this.say = ['Buy for ' + price + ' *? Enter again', K.accent]; return; }
+      this.buyArm = null;
+      if (!C.buy(c.id)) return;
+      C.equip(slot, c.id);
+      this.say = ['Bought! You wear it now.', K.good];
+      if (G.Net) G.Net.lookChanged();
+    },
     update() {
       if (I().hit.back) { this.leaveTo(); return; }
       const before = this.menu.sel;
       this.menu.update();
-      if (this.menu.sel !== before) { this.browse = { look: null, death: null }; this.msg = ''; this.deathT = 0; this.deadT = 0; }
+      if (G.Game.current !== cosmetics) return;
+      if (this.menu.sel !== before) { this.browse = {}; this.cancel(); this.restart(); }
+      // the whole screen shows the theme you're looking at, locked or not
+      const theme = this.shown('theme');
+      if (theme && theme.id !== G.Cosmetics.applied()) G.Cosmetics.applyTheme(theme);
       this.t += CFG.DT;
-      // the death effect, again and again, while its row is chosen
-      const it = this.item();
-      if (it && it.slot === 'death') {
-        this.deathT -= CFG.DT;
-        if (this.deathT <= 0) {
-          this.deathT = DEATH_EVERY; this.deadT = DEAD_FOR;
-          this.fx.clear();
-          G.Cosmetics.death(this.fx, 0, 0, this.colors(), this.shown('death').id);
-        }
-      } else if (this.fx.list.length && this.deadT <= 0) this.fx.clear();
-      this.deadT = Math.max(0, this.deadT - CFG.DT);
+      const it = this.item(), slot = it && it.slot;
+      if (LOOP[slot]) this.animate(slot);
+      else if (this.fx.list.length) this.fx.clear();
       this.fx.update(CFG.DT);
     },
+    // one step of the chosen effect's loop: what happens at which moment
+    animate(slot) {
+      const t0 = this.loopT, t = t0 + CFG.DT, at = (s) => t0 <= s && t > s;
+      const col = this.colors(), fx = this.fx;
+      const who = { cos: { t: this.shown('trail').id, u: this.shown('dust').id }, col };
+      if (slot === 'death') {
+        if (at(0)) { fx.clear(); G.Cosmetics.death(fx, 0, 0, col, this.shown('death').id); }
+      } else if (slot === 'trail') {
+        if (at(0)) fx.dashBurst(-DASH_X * this.dir, 0, this.dir, 0, col.look, who);
+        // (every 0.035 s of the dash, as in a level)
+        if (t0 < DASH && (at(0) || Math.floor(t / 0.035) !== Math.floor(t0 / 0.035))) {
+          fx.trail({ x: this.dashX(t), y: CFG.CELL / 2, w: 0, h: 0, sx: 1, sy: 1, dashDirX: this.dir, dashDirY: 0 }, col.look, who);
+        }
+      } else if (slot === 'spawn') {
+        if (at(GONE)) G.Cosmetics.spawn(fx, 0, 0, col, this.shown('spawn').id);
+      } else if (slot === 'dust') {
+        if (at(0)) fx.dust(0, CFG.CELL / 2, 4, 0, who);      // taking off
+        if (at(HOP)) fx.dust(0, CFG.CELL / 2, 5, 0, who);    // landing
+      }
+      this.loopT = t;
+      if (t >= LOOP[slot]) { this.loopT = 0; this.dir = -this.dir; }   // (the next dash goes back)
+    },
+    dashX(t) { return this.dir * DASH_X * (2 * Math.min(1, t / DASH) - 1); },
     // the preview's colors right now: it shows the normal and the after-dash look in turn
     dashed() { return Math.floor(this.t / SWAP) % 2 === 1; },
     colors() {
@@ -673,72 +886,171 @@
     },
     draw() {
       if (this.back === 'pause') { G.Play.draw(); R().box(0, 0, COLS, ROWS); }
-      const title = ' COSMETICS ';
-      R().fillCells(Math.floor((COLS - title.length) / 2), 0, title.length, 1, K.bg);
-      R().titleCenter(0, title);
-      // the rows, from row 3; values in a column (names cut to 10, the preview has them whole)
+      R().caption(0, ' COSMETICS ');
+      // the rows, from row 2; values in a column (names cut to 13, the preview has them whole)
       this.menu.items.forEach((it, i) => {
         if (it.header) return;
-        const y = 3 + i, sel = i === this.menu.sel;
+        const y = 2 + i, sel = i === this.menu.sel;
         const dim = typeof it.dim === 'function' ? it.dim() : it.dim;
         const color = sel ? K.accent : (dim ? K.textDim : K.text);
         R().text(1, y, sel ? '>' : ' ', K.accent);
         R().text(3, y, it.label, color);
         if (!it.value) return;
-        const v = String(it.value()).slice(0, 10), s = it.plain ? v : '< ' + v + ' >';
+        const v = String(it.value()).slice(0, 13), s = it.plain ? v : '< ' + v + ' >';
         R().text(19, y, s, color);
-        if (it.swatch) R().text(19 + s.length + 1, y, '@', it.swatch());
+        if (it.swatch) R().text(19 + s.length + 1, y, '@', G.visibleColor(it.swatch()));
       });
+      // what you have to spend
+      R().text(3, 15, 'Balance', K.textDim);
+      R().text(19, 15, '* ' + G.Cosmetics.balance(), K.accent);
       this.drawPreview();
       // what the chosen cosmetic is, and how to get it
       const it = this.item(), slot = it && it.slot;
+      let hint = 'Enter choose   Esc back';
       if (slot) {
-        const c = this.shown(slot);
-        R().textCenter(18, (c.name + ': ' + c.desc).slice(0, COLS - 2), K.text);
-        const how = G.Cosmetics.howTo(c);
-        G.UI.wrap(how, COLS - 4).slice(0, 2).forEach((l, i) => R().textCenter(19 + i, l, G.Cosmetics.unlocked(c) ? K.good : K.warn));
+        const C = G.Cosmetics, c = this.shown(slot), l = C.list(slot), have = C.owned(c);
+        const n = ' ' + (l.indexOf(c) + 1) + '/' + l.length + ' ';   // on the box's border
+        R().fillCells(PV.col + PV.w - 2 - n.length, PV.row, n.length, 1, K.bg);
+        R().text(PV.col + PV.w - 2 - n.length, PV.row, n, K.textDim);
+        R().textCenter(17, (c.name + ': ' + c.desc).slice(0, COLS), K.text);
+        G.UI.wrap(C.howTo(c), COLS - 4).slice(0, 2).forEach((s, i) => R().textCenter(18 + i, s, have ? K.good : K.warn));
+        if (this.say) R().textCenter(20, this.say[0], this.say[1]);
+        hint = !have && C.price(c) ? 'left/right look   Enter buy   Esc back' : 'left/right look through them   Esc back';
       }
       const row = ROWS - 2;
       if (this.msg) R().textCenter(row, this.msg.slice(0, COLS - 2), K.warn);
       else if (it && it.note) R().textCenter(row, it.note, K.warn);
-      else R().textCenter(row, slot ? 'left/right look through them   Esc back' : 'Enter choose   Esc back', K.textDim);
+      else R().textCenter(row, hint, K.textDim);
     },
+    // The @ and the chosen row's effect, inside the box. Positions are world units around the middle
+    // of the @ standing on the floor, as the effects take them.
     drawPreview() {
       R().box(PV.col, PV.row, PV.w, PV.h);
-      const cw = R().cw, ch = R().ch, S = G.Settings, dashed = this.dashed();
+      const cw = R().cw, ch = R().ch, S = G.Settings, dashed = this.dashed(), ctx = R().ctx;
       const bx = (PV.col + PV.w / 2) * cw, by = (PV.row + PV.h - 4) * ch;   // the @'s bottom middle
+      const it = this.item(), slot = it && it.slot, moving = slot === 'trail' || slot === 'spawn' || slot === 'dust';
+      const g = moving ? PV_MOVE : PV_SIZE, k = slot === 'death' ? PV_FX : PV_MOVE;
+      const ux = cw / CFG.CELL * k, uy = ch / CFG.CELL * k, cy = by - ch * g / 2;
       for (let c = PV.col + 2; c < PV.col + PV.w - 2; c++) R().glyphPx('#', K.wall, c * cw, by);   // a floor
-      if (this.deadT <= 0) {
-        const g = PV_SIZE;
-        R().glyphPx('@', dashed ? S.dashColor : S.color, bx - cw / 2, by - ch, 1, g, g);   // (scaled around its bottom middle)
-        R().lookPx(this.shown('look'), bx, by, G.Cosmetics.lookColor(dashed, S.color, S.dashColor), { size: g, t: this.t });
-      }
       const cap = dashed ? 'after a dash' : 'normal';
       R().text(Math.floor(PV.col + (PV.w - cap.length) / 2), PV.row + PV.h - 2, cap, K.textDim);
-      if (!this.fx.list.length) return;
-      // the death effect: world units around the @'s middle, PV_FX times the size, inside the box
-      const ctx = R().ctx, ux = cw / CFG.CELL * PV_FX, uy = ch / CFG.CELL * PV_FX;
-      const cx = bx, cy = by - ch * PV_SIZE / 2;
       ctx.save();
       ctx.beginPath(); ctx.rect((PV.col + 1) * cw, (PV.row + 1) * ch, (PV.w - 2) * cw, (PV.h - 2) * ch); ctx.clip();
+      const t = this.loopT;
+      let x = 0, up = 0, gone = false;
+      if (slot === 'death') gone = t < DEAD_FOR;
+      else if (slot === 'spawn') gone = t < GONE;
+      else if (slot === 'trail') x = this.dashX(t);
+      else if (slot === 'dust' && t < HOP) up = HOP_UP * Math.sin(Math.PI * t / HOP);
+      if (!gone) {
+        const px = bx + x * ux, py = by - up * uy;
+        R().glyphPx('@', G.visibleColor(dashed ? S.dashColor : S.color), px - cw / 2, py - ch, 1, g, g);   // (scaled around its bottom middle)
+        R().lookPx(this.shown('look'), px, py, G.Cosmetics.lookColor(dashed, S.color, S.dashColor), { size: g, t: this.t });
+        // the pet beside you, on its own row and while nothing else is played
+        const pet = this.shown('pet');
+        if (!LOOP[slot] && (pet.parts || pet.draw)) {
+          const up = (pet.up || 0) + (pet.bob || 0) * Math.sin(this.t * (pet.pace || 2));
+          R().lookPx(G.Cosmetics.asLook(pet, 1), px - 11 * cw / CFG.CELL * g, py - up * ch / CFG.CELL * g, S.dashColor, { size: g, t: this.t });
+        }
+      }
       for (const q of this.fx.list) {
-        const al = q.fade ? Math.max(0, q.life / q.max) : 1, g = PV_FX;
-        R().glyphPx(q.ch, q.color, cx + q.x * ux - cw / 2, cy + q.y * uy + ch * g / 2 - ch, al, g * (q.sx || 1), g * (q.sy || 1));
+        const al = q.fade ? Math.max(0, q.life / q.max) : 1;
+        R().glyphPx(q.ch, q.color, bx + q.x * ux - cw / 2, cy + q.y * uy + ch * k / 2 - ch,
+          q.trail ? al * 0.6 : al, k * (q.sx || 1), k * (q.sy || 1));
       }
       ctx.restore();
     },
   };
 
+  // ---------- achievements (js/achievements.js) ----------
+  // Every achievement, in a list that scrolls like What's new (below): earned or not, how to get it,
+  // how far you are, and what it gives. Hidden and secret ones say no more than their name and desc
+  // do (js/achievements.js).
+  const rewardItem = (a) => G.COSMETICS.find(c => c.unlock === a.id) || null;
+  function achievementLines() {
+    const C = G.Cosmetics, lines = [], W = 44;
+    for (const a of G.ACHIEVEMENTS) {
+      const got = C.earned(a.id), item = rewardItem(a);
+      // (what a hidden one gives would hint at what it is)
+      const reward = a.hidden && !got ? '???' : a.stars ? a.stars + ' *' : item ? item.name : '';
+      const head = [[0, got ? '[x]' : '[ ]', got ? K.good : K.textDim], [4, a.name, got ? K.good : K.text]];
+      const p = got ? null : C.progress(a);
+      if (p) head.push([19, p[0] + '/' + p[1] + (a.id === 'time5h' ? ' min' : ''), K.textDim]);
+      head.push([W - reward.length, reward, got ? K.textDim : K.accent2]);
+      lines.push(head);
+      for (const l of wrap(a.desc, W - 4)) lines.push([[4, l, got ? K.text : K.textDim]]);
+    }
+    return lines;
+  }
+
+  // ---------- the popup when an achievement is earned, over any screen ----------
+  // One after another on the bottom row (in a level that's the keys bar: the play area, the timer
+  // and the counter stay free). It takes no input. More than two at once are one line.
+  const POPUP_TIME = 3;
+  let popup = null;   // { list: [achievement], until }
+  let popups = [];    // the lists still to show
+  G.UI.clock = () => performance.now() / 1000;   // (tests put their own here)
+  function pollPopups() {
+    const got = G.Cosmetics.takeNew();
+    if (got.length > 2) popups.push(got);
+    else for (const a of got) popups.push([a]);
+  }
+  function popupText(list) {
+    if (list.length > 1) return list.length + ' achievements earned. See Achievements.';
+    const a = list[0], item = rewardItem(a);
+    return 'Achievement: ' + a.name + (a.stars ? '  +' + a.stars + ' *' : item ? '  new: ' + item.name : '');
+  }
+  function drawPopup() {
+    pollPopups();
+    const now = G.UI.clock();
+    if (popup && now >= popup.until) popup = null;
+    if (!popup && popups.length) popup = { list: popups.shift(), until: now + POPUP_TIME };
+    if (!popup) return;
+    R().fillCells(0, ROWS - 1, COLS, 1, K.bg);
+    R().textCenter(ROWS - 1, popupText(popup.list).slice(0, COLS), K.good);
+  }
+  // every achievement not yet shown to the end, taken off the popup: for a screen that names them
+  // itself (stats)
+  G.UI.takePopups = () => {
+    pollPopups();
+    const all = (popup ? popup.list : []).concat(...popups);
+    popup = null; popups = [];
+    return all;
+  };
+
   // ---------- stats ----------
+  // the lines about what this run earned: the achievements, then what they gave
+  function earnedLines(res) {
+    const got = G.UI.takePopups();   // (said here, so no popup says it at the same time)
+    for (const c of res.unlocked || []) {
+      const a = G.Cosmetics.achievement(c.unlock);
+      if (a && !got.includes(a)) got.push(a);
+    }
+    if (!got.length) return [];
+    const W = 34, two = (s, short) => { const l = wrap(s, W); return l.length <= 2 ? l : [short]; };
+    const lines = two((got.length === 1 ? 'Achievement: ' : 'Achievements: ') + got.map(a => a.name).join(', '),
+      got.length + ' achievements earned.');
+    const items = got.map(rewardItem).filter(Boolean).map(c => c.name);
+    const stars = got.reduce((n, a) => n + (a.stars || 0), 0);
+    const many = items.length + ' new cosmetics';
+    if (items.length && stars) lines.push(...two('New: ' + items.join(', ') + ' and +' + stars + ' *', many + ' and +' + stars + ' *!'));
+    else if (items.length) {
+      const s = 'New: ' + items.join(', ') + '! Equip in Cosmetics.';
+      lines.push(...(s.length <= W ? [s] : two('New: ' + items.join(', ') + '.', many + '! See Cosmetics.')));
+    } else if (stars) lines.push('+' + stars + ' * to spend in Cosmetics.');
+    return lines;
+  }
   const stats = {
-    enter(res) { this.res = res; this.t = 0; },
+    enter(res) { this.res = res; this.t = 0; this.earned = earnedLines(res); },
     update() {
       this.t += CFG.DT;
       if (this.t > 0.4 && (I().hit.confirm || I().hit.back)) G.Game.setScene('select', { mode: 'play', at: this.res.key, next: true });
     },
     draw() {
       const r = this.res;
-      R().box(10, 3, COLS - 20, 16);
+      const note = r.assisted ? 'assist used: nothing recorded' : r.midStart ? 'started mid-level: best time not recorded' : '';
+      const y = note ? 17 : 16, end = this.earned.length ? y + this.earned.length : 17;   // (end: the last row's)
+      R().box(10, 3, COLS - 20, end - 1);
       R().textCenter(5, 'LEVEL COMPLETE', K.good);
       R().textCenter(6, r.name, K.text);
       const lines = [
@@ -746,16 +1058,15 @@
         ['best', r.best != null ? G.fmtTime(r.best) : '--'],
         ['deaths', String(r.deaths)],
       ];
+      const medal = G.Medals && !note ? G.Medals.of(r.key, r.time) : null, next = G.Medals ? G.Medals.next(r.key, r.best) : null;
       if (r.total) lines.push(['collected', r.got + '/' + r.total + '  (' + r.everGot + ' ever)']);
       lines.forEach(([a, b], i) => { R().text(13, 8 + i * 2, a, K.textDim); R().text(25, 8 + i * 2, b.slice(0, 19), K.text); });
+      if (medal) R().text(COLS - 14 - medal.length, 10, 'o ' + medal, K[medal]);
+      if (next) R().text(25, 11, next.medal + ' under ' + G.fmtTime(next.time), K.textDim);   // { medal, time }
       if (r.opened) R().textCenter(15, 'Unlocked: ' + r.opened, K.good);
-      if (r.assisted) R().textCenter(16, 'assist used: nothing recorded', K.warn);
-      else if (r.midStart) R().textCenter(16, 'started mid-level: best time not recorded', K.warn);
-      else if (r.unlocked && r.unlocked.length) {   // achievements earned by this run (js/cosmetics.js)
-        const s = 'New: ' + r.unlocked.map(c => c.name).join(', ') + '! Equip in Cosmetics.';
-        R().textCenter(16, s.length <= COLS - 22 ? s : 'New cosmetics! See Cosmetics.', K.good);
-      }
-      R().textCenter(17, 'Enter continue', K.textDim);
+      if (note) R().textCenter(16, note, K.warn);
+      this.earned.forEach((s, i) => R().textCenter(y + i, s, K.good));
+      R().textCenter(end, 'Enter continue', K.textDim);
     },
   };
 
@@ -875,12 +1186,13 @@
     draw() {
       if (this.back === 'title' && title.menu) {   // the title screen, dimmed, around the box
         title.draw();
-        R().fillCells(0, 0, COLS, ROWS, 'rgba(11,13,18,0.85)');
+        R().fillCells(0, 0, COLS, ROWS, G.bgA(0.85));
       }
+      this.drawList(" WHAT'S NEW ");
+    },
+    drawList(name) {
       R().box(NB.col, NB.row, NB.w, NB.h, K.accent);
-      const cap = " WHAT'S NEW ";
-      R().fillCells(Math.floor((COLS - cap.length) / 2), NB.row, cap.length, 1, K.bg);
-      R().titleCenter(NB.row, cap);
+      R().caption(NB.row, name);
       for (let i = 0; i < NT.rows; i++) {
         const line = this.lines[this.scroll + i];
         if (line) for (const [dx, t, c] of line) R().text(NT.col + dx, NT.row + i, t, c);
@@ -899,16 +1211,32 @@
       R().textCenter(fr, foot, K.textDim);
     },
   };
+  // the achievements list is the same box: the same keys, wheel and clicks
+  const achievements = Object.assign({}, news, {
+    enter(arg) {
+      this.back = arg.back || 'title';
+      this.lines = achievementLines();
+      this.total = G.ACHIEVEMENTS.filter(a => G.Cosmetics.earned(a.id)).length + '/' + G.ACHIEVEMENTS.length;
+      this.scroll = 0;
+      this.wheel = 0;
+    },
+    draw() {
+      if (this.back === 'pause') { G.Play.draw(); R().fillCells(0, 0, COLS, ROWS, G.bgA(0.85)); }
+      this.drawList(' ACHIEVEMENTS ');
+      R().textCenter(NB.row + 1, this.total + ' earned', K.accent);
+    },
+  });
   window.addEventListener('DOMContentLoaded', () => {
     const cv = document.getElementById('screen');
+    const list = () => (G.Game.scene === 'news' ? news : G.Game.scene === 'achievements' ? achievements : null);
     cv.addEventListener('wheel', (e) => {
-      if (G.Game.scene !== 'news') return;
+      if (!list()) return;
       e.preventDefault();
-      news.wheelBy(e.deltaY * (e.deltaMode === 1 ? LINE_PX : e.deltaMode === 2 ? LINE_PX * NT.rows : 1));
+      list().wheelBy(G.UI.wheelPx(e));
     }, { passive: false });
     cv.addEventListener('mousedown', (e) => {
-      if (G.Game.scene !== 'news' || e.button !== 0) return;
-      news.click(R().eventCell(e));
+      if (!list() || e.button !== 0) return;
+      list().click(R().eventCell(e));
     });
   });
 
@@ -940,12 +1268,10 @@
     draw() {
       if (title.menu) {           // the title screen, dimmed, around the box
         title.draw();
-        R().fillCells(0, 0, COLS, ROWS, 'rgba(11,13,18,0.85)');
+        R().fillCells(0, 0, COLS, ROWS, G.bgA(0.85));
       }
       R().box(MB.col, MB.row, MB.w, MB.h, K.accent);
-      const cap = ' YOUR SAVES ';
-      R().fillCells(Math.floor((COLS - cap.length) / 2), MB.row, cap.length, 1, K.bg);
-      R().titleCenter(MB.row, cap);
+      R().caption(MB.row, ' YOUR SAVES ');
       const x = MB.col + 2;
       R().text(x, MB.row + 2, 'Textscape has a new address:', K.text);
       R().text(x, MB.row + 3, 'textscape-game.github.io', K.accent);
@@ -967,6 +1293,7 @@
 
   G.Game.register('title', title);
   G.Game.register('news', news);
+  G.Game.register('achievements', achievements);
   G.Game.register('move', move);
   G.Game.register('select', select);
   G.Game.register('options', options);

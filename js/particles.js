@@ -3,7 +3,16 @@
 G.Particles = class {
   // rec (optional): told about the player's own effects (dust, dash burst, trail, death), so
   // multiplayer can show them on your ghost to the others (G.Net.recordFx).
-  constructor() { this.list = []; this.rec = null; }
+  // lookNow (optional): () => the color of your @ right now, for cosmetic effects.
+  // The effects a cosmetic can change (dust, dash burst, trail) play what you wear. For another
+  // player's, pass who = { cos, col }: their cosmetics (G.Cosmetics.fromWire) and colors.
+  constructor() { this.list = []; this.rec = null; this.lookNow = null; this.trails = 0; }
+
+  worn(slot) { const c = G.Cosmetics.equipped(slot); return c ? c.id : null; }
+  myColors(look) {
+    const S = G.Settings || G.DEFAULT_SETTINGS;
+    return { primary: S.color, secondary: S.dashColor, look: look || (this.lookNow && this.lookNow()) || S.color };
+  }
 
   clear() { this.list.length = 0; }
 
@@ -34,8 +43,9 @@ G.Particles = class {
     }
   }
 
-  dust(x, y, n, dirX) {
+  dust(x, y, n, dirX, who) {
     if (this.rec) this.rec('u', x, y, n, dirX || 0);
+    if (G.Cosmetics.dust(this, x, y, n, dirX || 0, who ? who.col : this.myColors(), who ? who.cos.u : this.worn('dust'))) return;
     const chars = ['.', ',', "'", '.'];
     for (let i = 0; i < n; i++) {
       this.add({
@@ -64,8 +74,9 @@ G.Particles = class {
     }
   }
 
-  dashBurst(x, y, dx, dy, color) {
+  dashBurst(x, y, dx, dy, color, who) {
     if (this.rec) this.rec('b', x, y, dx, dy);
+    if (G.Cosmetics.dashBurst(this, x, y, dx, dy, who ? who.col : this.myColors(color), who ? who.cos.t : this.worn('trail'))) return;
     for (let i = 0; i < 6; i++) {
       const a = Math.atan2(-dy, -dx) + (Math.random() - 0.5) * 1.4;
       const s = 50 + Math.random() * 60;
@@ -73,17 +84,26 @@ G.Particles = class {
     }
   }
 
-  // fading copy of the player glyph
-  trail(p, color) {
-    if (this.rec) this.rec('t', p.x + p.w / 2, p.y + p.h - G.CFG.CELL / 2, p.sx, p.sy);
-    this.add({ x: p.x + p.w / 2, y: p.y + p.h - G.CFG.CELL / 2, ch: '@', color, life: 0.22, sx: p.sx, sy: p.sy, trail: true });
+  // the dash trail: fading copies of the player glyph, unless you wear another one
+  trail(p, color, who) {
+    const x = p.x + p.w / 2, y = p.y + p.h - G.CFG.CELL / 2;
+    if (this.rec) this.rec('t', x, y, p.sx, p.sy);
+    const at = { x, y, sx: p.sx, sy: p.sy, dx: p.dashDirX || 0, dy: p.dashDirY || 0 };
+    if (G.Cosmetics.trail(this, at, who ? who.col : this.myColors(color), this.trails++, who ? who.cos.t : this.worn('trail'))) return;
+    this.add({ x, y, ch: '@', color, life: 0.22, sx: p.sx, sy: p.sy, trail: true });
   }
 
   // col: { primary, secondary, look } (the player's colors, and the @'s at that moment);
-  // effect: a death effect's id (js/cosmetics.js; unknown or missing: the classic burst)
+  // effect: a death effect's id (unknown or missing: the classic burst)
   death(x, y, col, effect) {
     if (this.rec) this.rec('x', x, y);
-    G.Cosmetics.death(this, x, y, col, effect);
+    if (!G.Cosmetics.death(this, x, y, col, effect)) this.burst(x, y, col.look, ['@', '*', '.'], 14, 140);
+  }
+
+  // coming back after a death; the default respawn effect is nothing
+  spawn(x, y, col, effect) {
+    if (this.rec) this.rec('r', x, y);
+    G.Cosmetics.spawn(this, x, y, col, effect);
   }
 
   crumble(x, y) {

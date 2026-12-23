@@ -55,7 +55,7 @@ G.CFG = {
   // Player physics (units per second, seconds)
   P: {
     W: 6, H: 7,                       // hitbox, a bit smaller than one cell
-    // Running is near-instant: full speed in 2 frames, turning around in 2 frames.
+    // Running is near-instant: full speed in 2 frames, turning around in 3.
     // Speed above MAX_RUN (from dashes, super jumps) still bleeds off slowly (RUN_REDUCE).
     MAX_RUN: 90, RUN_ACCEL: 2700, TURN_MULT: 2, RUN_REDUCE: 400, AIR_MULT: 0.8,
     GRAVITY: 900, HALF_GRAV_THRESHOLD: 40,
@@ -80,6 +80,8 @@ G.CFG = {
     SUPER_WALL_JUMP_H: 170, SUPER_WALL_JUMP_SPEED: 160, SUPER_WALL_JUMP_VAR_TIME: 0.25,
     CORNER_CORRECT: 4, DASH_CORNER_CORRECT: 4,
     SPRING_SPEED: 185, SPRING_VAR_TIME: 0.2,
+    // side springs: thrown sideways and a bit up; steering is locked that way for SIDE_SPRING_LOCK s
+    SIDE_SPRING_H: 220, SIDE_SPRING_V: 110, SIDE_SPRING_LOCK: 0.18, SIDE_SPRING_VAR_TIME: 0.1,
     DEATH_TIME: 0.55,
     // A death square's (X) hitbox is this much smaller than its cell on every side, so grazing its
     // edge is forgiven (spikes likewise only hurt in their half of the cell).
@@ -96,6 +98,10 @@ G.CFG = {
     CRUMBLE_GONE: 2.0,     // seconds until a broken crumble block is solid again
     CRUMBLE_REFORM: 0.7,   // the last part of that: its pieces fly back together (look only)
     COLLECT_SECURE: 0.12,
+    MOVER_SPEED: 60,       // moving platforms, units a second
+    MOVER_WAIT: 0.25,      // their stop at each end of the track
+    LIFT_TIME: 0.1,        // a jump this soon after riding one still gets its speed
+    SWITCH_FLASH: 0.12,    // switch blocks light up this long when they swap (look only)
   },
 
   // The dash / grab-jump counter in its 'above you' spot: how long it shows after a dash or a grab
@@ -119,6 +125,11 @@ G.CFG = {
     checkpoint: '#7dffb0',     // a checkpoint flag once touched (and in the editor)
     checkpointOff: '#5b7480',  // ...before
     door: '#ffcc33',           // the sealed door of level 20
+    key: '#ff8fc2',            // keys and the locked doors they open
+    mover: '#35b89a',          // moving platforms
+    moverTrack: '#2a6b5d',     // ...and the dotted line they run on
+    switchA: '#4f9cff',        // switch blocks
+    switchB: '#b6e655',
     signText: '#b9c4da',       // text written in a room (level 10's explanations)
     player: '#5ff1ff',
     playerNoDash: '#8a6cc9',
@@ -131,11 +142,14 @@ G.CFG = {
     error: '#ff4d5e',
     good: '#5cf08a',
     box: '#5a6478',
+    gold: '#ffcc33', silver: '#c3ccda', bronze: '#c98a55',   // medals
     editorDot: '#1c212c',
     editorHover: 'rgba(255,255,255,0.08)',
     editorOutside: '#06070a',   // around the room when the editor is zoomed out
     editorEdge: '#2c3342',      // the room's outline in the editor
-    // The theme follows the character's two colors (Options: Primary / Secondary color), so these
+    // (Cosmetics > Theme puts other colors in place of the ones above: G.useTheme, below. So read them
+    // when drawing; a color copied when the page loads would stay the old one.)
+    // The accents follow the character's two colors (Options: Primary / Secondary color), so these
     // are worked out from the settings each time they're read (G.theme, below).
     get accent() { return G.theme().accent; },          // the primary color: menus, boxes, titles
     get accent2() { return G.theme().accent2; },        // the secondary color: titles blend into it
@@ -187,6 +201,12 @@ G.DEFAULT_SETTINGS = {
   jumpGrab: false,    // Options > Hold jump to grab: in the air, holding jump holds grab too (not an assist)
   look: 'none',       // Cosmetics > On your @: a G.COSMETICS id (slot 'look'); locked or unknown ones show as none
   deathFx: 'classic', // Cosmetics > Death effect: a G.COSMETICS id (slot 'death')
+  trailFx: 'echo',    // ...and the dash trail, respawn effect and jump/landing dust (slots 'trail',
+  spawnFx: 'plain',   // 'spawn', 'dust')
+  dustFx: 'puff',
+  pet: 'none',        // ...the pet that follows you, and the colors of the whole screen (slots 'pet', 'theme')
+  theme: 'dark',
+  ghost: 'best',      // Options > Ghost: a G.GHOSTS value (js/ghost.js)
   speed: 1,           // game speed assist: 0.5 .. 1
   infStamina: false,
   airDashes: 1,       // 1, 2, or 0 = infinite
@@ -197,6 +217,7 @@ G.DEFAULT_SETTINGS = {
   dashColor: G.CFG.COLORS.playerNoDash, // secondary: the @ once its dash is used up
 };
 G.FONTS = ['plain', 'block'];   // Options > Font
+G.GHOSTS = { best: 'your best', friend: "a friend's", off: 'off' };   // Options > Ghost, and the names there
 // Options > Counter position: where the dash / grab-jump counter shows, and its name there
 G.COUNTER_SPOTS = { tl: 'top left', tr: 'top right', bl: 'bottom left', br: 'bottom right', above: 'above you' };
 
@@ -210,6 +231,25 @@ G.hash2 = (x, y) => {
   h = Math.imul(h ^ (h >>> 13), 1274126177);
   h ^= h >>> 16;
   return (h >>> 0) / 4294967296;
+};
+// the same row of "random" numbers (0..1) for the same seed (a number or a text): r = G.rng('2026-12-23'); r()
+G.rng = (seed) => {
+  let h = 2166136261;
+  for (const c of String(seed)) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+  return () => {   // (mulberry32)
+    h = (h + 0x6d2b79f5) | 0;
+    let t = Math.imul(h ^ (h >>> 15), 1 | h);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+};
+// the player's own date as '2026-12-23'; back: that many days earlier. (G.now: tests put another clock in)
+G.now = () => new Date();
+G.today = (back) => {
+  const d = G.now();
+  d.setHours(12, 0, 0, 0);          // (noon: a clock change can't skip a day)
+  d.setDate(d.getDate() - (back || 0));
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 };
 G.fmtTime = (s) => {
   if (s == null || !isFinite(s)) return '--:--.--';
@@ -251,27 +291,56 @@ G.hexColor = (s) => {
   };
   // The color with just enough white mixed in to be readable as text on the background (contrast
   // 4.5 : 1, the usual rule for text). Most colors come back unchanged; very dark ones (navy,
-  // black) get lighter, so a dark character color can't make the menus unreadable.
+  // black) get lighter, so a dark character color can't make the menus unreadable. On a light
+  // background (a theme like paper) it is the other way round: black is mixed in.
   G.readableColor = (c) => {
-    const need = 4.5 * (G.luminance(G.CFG.COLORS.bg) + 0.05) - 0.05;
-    if (G.luminance(c) >= need) return c;
+    const back = G.luminance(G.CFG.COLORS.bg) + 0.05, light = lightBg();
+    const ok = (l) => (light ? back / (l + 0.05) : (l + 0.05) / back) >= 4.5;
+    if (ok(G.luminance(c))) return c;
+    const to = light ? '#000000' : '#ffffff';
     let lo = 0, hi = 1;
     for (let i = 0; i < 12; i++) {
       const mid = (lo + hi) / 2;
-      if (G.luminance(G.mixColor(c, '#ffffff', mid)) >= need) hi = mid; else lo = mid;
+      if (ok(G.luminance(G.mixColor(c, to, mid)))) hi = mid; else lo = mid;
     }
-    return G.mixColor(c, '#ffffff', hi);
+    return G.mixColor(c, to, hi);
+  };
+  const lightBg = () => G.luminance(G.CFG.COLORS.bg) > 0.3;
+  // An @'s color as drawn: exactly as chosen on a dark background, darker on a light one if it
+  // couldn't be seen there. (Kept: it's asked for on every frame.)
+  let seenBg = null, seen = {};
+  G.visibleColor = (c) => {
+    const bg = G.CFG.COLORS.bg;
+    if (bg !== seenBg) { seenBg = bg; seen = {}; }
+    return seen[c] || (seen[c] = lightBg() && G.hexColor(c) ? G.readableColor(G.hexColor(c)) : c);
+  };
+  // the background color, see-through: bgA(0.8) -> 'rgba(11,13,18,0.80)'
+  G.bgA = (a) => 'rgba(' + rgb(G.CFG.COLORS.bg).join(',') + ',' + a.toFixed(2) + ')';
+
+  // ---------- themes (Cosmetics > Theme) ----------
+  // G.useTheme({ bg: '#...', wall: '#...', ... }): these colors take the place of the ones in
+  // CFG.COLORS (names it doesn't have are ignored; what it leaves out is as usual). It may also have
+  // accent and accent2, for the menus and crystals instead of the character's colors. null: as usual.
+  const base = {};
+  for (const [k, d] of Object.entries(Object.getOwnPropertyDescriptors(G.CFG.COLORS))) if (!d.get) base[k] = d.value;
+  let own = { accent: null, accent2: null };
+  G.useTheme = (colors) => {
+    const c = colors && typeof colors === 'object' ? colors : {}, K = G.CFG.COLORS;
+    for (const k in base) K[k] = typeof c[k] === 'string' ? c[k] : base[k];
+    own = { accent: G.hexColor(c.accent), accent2: G.hexColor(c.accent2) };
+    key = null;
+    if (typeof document !== 'undefined') document.documentElement.style.setProperty('--bg', K.bg);   // (the page around the canvas)
   };
   // G.theme(): {accent, accent2, wipe, paletteSel, crystalOff}, worked out again only when the
   // colors change (the same object until then)
   let key = null, out = null;
   G.theme = function () {
     const S = G.Settings || G.DEFAULT_SETTINGS;
-    if (S.color + ' ' + S.dashColor === key) return out;
+    if (S.color + ' ' + S.dashColor === key) return out;   // (useTheme forgets the key)
     key = S.color + ' ' + S.dashColor;
     const K = G.CFG.COLORS;
-    const a = G.readableColor(G.hexColor(S.color) || K.player);
-    const b = G.readableColor(G.hexColor(S.dashColor) || K.playerNoDash);
+    const a = own.accent || G.readableColor(G.hexColor(S.color) || K.player);
+    const b = own.accent2 || G.readableColor(G.hexColor(S.dashColor) || K.playerNoDash);
     out = {
       accent: a,
       accent2: b,

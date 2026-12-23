@@ -31,6 +31,8 @@
       this.lean = 0; this.plean = 0; // forward slant while moving (look only)
       this.countT = 0;               // look only: the counter shows above you while this runs (a dash, a grab jump)
       this.pushed = null;            // where your box reached into what you jumped off in this step (crumble blocks)
+      this.sideDir = 0; this.sideAt = -1;               // the last side spring: its direction and when (this.t)
+      this.liftX = 0; this.liftY = 0; this.liftT = 0;   // the speed of the moving platform you rode just now
       this.t = 0;
       this.px = x; this.py = y;     // position at the previous step, for smooth drawing
     }
@@ -110,6 +112,12 @@
       const room = world.room;
       this.t += dt;
       this.pushed = null;
+      // moving platforms go first: they carry you, push you or squash you
+      if (this.liftT > 0) this.liftT -= dt;
+      if (room.movers && room.movers.length) {
+        G.Physics.advance(room, dt, this, world);
+        if (this.state === 'dead') return;
+      }
       if (this.countT > 0) this.countT -= dt;
       if (this.maxDashes(world) === Infinity && this.dashes < 1) this.dashes = 1;
 
@@ -150,6 +158,7 @@
 
       this.moveX(this.vx * dt, room);
       this.moveY(this.vy * dt, room, world);
+      if (room.waits && room.waits.length) G.Physics.settle(room, this);
       this.checkSpikes(room, world);
 
       this.sx = approach(this.sx, 1, 2.4 * dt);
@@ -238,6 +247,14 @@
     // already, so remember it here.
     pushOff(dx, dy) { this.pushed = { x: this.x + dx, y: this.y + dy }; }
 
+    // A jump soon after riding a moving platform takes its speed along (up and down: only upward).
+    addLift() {
+      if (!(this.liftT > 0)) return;
+      this.vx += this.liftX;
+      if (this.liftY < 0) this.vy += this.liftY;
+      this.liftT = 0;
+    }
+
     jump(mx, world) {
       this.pushOff(0, 1);
       this.jumpBuffer = 0; this.jumpGrace = 0;
@@ -245,9 +262,11 @@
       this.wallSlideTimer = P.WALL_SLIDE_TIME;
       this.vx += P.JUMP_H_BOOST * mx;
       this.vy = -P.JUMP_SPEED;
+      this.addLift();
       this.varJumpSpeed = this.vy;
       this.sx = 0.65; this.sy = 1.4;
       world.fx.dust(this.cx, this.y + this.h, 4, 0);
+      if (world.count) world.count('jump');
     }
 
     wallJump(dir, mx, world) {
@@ -259,10 +278,12 @@
       this.wallTurnTimer = P.WALL_TURN_TIME; this.wallTurnDir = dir;
       this.vx = P.WALL_JUMP_H * dir;
       this.vy = -P.JUMP_SPEED;
+      this.addLift();
       this.varJumpSpeed = this.vy;
       this.facing = dir;
       this.sx = 0.65; this.sy = 1.4;
       world.fx.dust(dir > 0 ? this.x : this.x + this.w, this.cy, 4, dir);
+      if (world.count) world.count('jump');
     }
 
     climbJump(world) {
@@ -349,6 +370,8 @@
       else { this.sx = 1.2; this.sy = 1.2; }
       world.shake(1.2, 0.1);   // (no freeze frames: the game never pauses for a dash)
       world.fx.dashBurst(this.cx, this.cy, this.dashDirX, this.dashDirY, this.color(world));
+      if (world.room.switches) G.Physics.swap(world.room, this);
+      if (world.count) world.count('dash');
       return 'dash';
     }
 
@@ -384,9 +407,11 @@
       this.vy = -P.JUMP_SPEED;
       if (this.slide) { this.vx *= P.HYPER_X_MULT; this.vy *= P.HYPER_Y_MULT; }
       this.slide = false;
+      this.addLift();
       this.varJumpSpeed = this.vy;
       this.sx = 1.3; this.sy = 0.8;
       world.fx.dust(this.cx, this.y + this.h, 6, -this.facing);
+      if (world.count) world.count('jump');
     }
 
     superWallJump(dir, world) {
@@ -396,10 +421,12 @@
       this.wallTurnTimer = P.WALL_TURN_TIME; this.wallTurnDir = dir;
       this.vx = P.SUPER_WALL_JUMP_H * dir;
       this.vy = -P.SUPER_WALL_JUMP_SPEED;
+      this.addLift();
       this.varJumpSpeed = this.vy;
       this.facing = dir;
       this.sx = 0.6; this.sy = 1.5;
       world.fx.dust(dir > 0 ? this.x : this.x + this.w, this.cy, 6, dir);
+      if (world.count) world.count('jump');
     }
 
     // Floor springs call this.
@@ -416,6 +443,35 @@
       this.stamina = P.STAMINA_MAX;
       this.remY = 0;
       this.sx = 0.6; this.sy = 1.5;
+    }
+
+    // Can a side spring throw you that way? Not twice at once: two of them on one wall count as one.
+    sideReady(dir) { return this.sideDir !== dir || this.t - this.sideAt >= 0.25; }
+
+    // Side springs call this; dir: 1 throws you right, -1 left. The throw is added to the speed you
+    // already have that way and upward (a platform's too). Speed against it (running into the spring,
+    // falling) takes nothing away.
+    sideBounce(dir, world) {
+      this.state = 'normal';
+      this.dashTimer = 0; this.slide = false;
+      const lift = this.liftT > 0;
+      const along = this.vx * dir + (lift ? this.liftX * dir : 0), up = -this.vy - (lift ? this.liftY : 0);
+      this.vx = (P.SIDE_SPRING_H + Math.max(0, along)) * dir;
+      this.vy = -(P.SIDE_SPRING_V + Math.max(0, up));
+      this.sideDir = dir; this.sideAt = this.t;
+      this.varJumpSpeed = this.vy;
+      this.varJumpTimer = P.SIDE_SPRING_VAR_TIME;
+      this.autoJump = true;
+      this.facing = dir;
+      this.forceMoveX = dir; this.forceMoveTimer = P.SIDE_SPRING_LOCK;
+      this.jumpGrace = 0; this.jumpBuffer = 0; this.wallBoostTimer = 0; this.wallTurnTimer = 0;
+      this.liftT = 0;
+      this.wallSlideTimer = P.WALL_SLIDE_TIME;
+      this.dashRefillCooldown = 0;
+      this.refillDash(world);
+      this.stamina = P.STAMINA_MAX;
+      this.remX = 0; this.remY = 0;
+      this.sx = 1.4; this.sy = 0.7;
     }
 
     // ---------------- movement ----------------

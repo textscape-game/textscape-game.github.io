@@ -24,6 +24,7 @@ G.Objects = (function () {
           this.active = false;
           this.timer = O.CRYSTAL_RESPAWN;   // (no freeze frames: the game never pauses for it)
           world.fx.burst(this.x + C / 2, this.y + C / 2, K.crystal, ['+', 'x', '.'], 10, 90);
+          if (world.count) world.count('crystal');
         }
       },
       render(v) {
@@ -46,10 +47,116 @@ G.Objects = (function () {
           this.cool = 0.25;
           world.shake(1, 0.1);
           world.fx.dust(this.x + C / 2, this.y + C, 5, 0);
+          if (world.count) world.count('spring');
         }
       },
       render(v) {
         v.cell(this.x, this.y, this.cool > 0.12 ? '_' : 'T', K.spring);
+      },
+    };
+  }
+
+  // Side spring: on a wall, it throws you away from it (dir 1: to the right) and a bit up.
+  function sideSpring(cx, cy, dir) {
+    return {
+      type: 'sidespring', cx, cy, dir, x: cx * C, y: cy * C, cool: 0,
+      update(dt, world) {
+        if (this.cool > 0) this.cool -= dt;
+        const p = world.player;
+        if (!alive(p) || this.cool > 0 || !p.sideReady(this.dir)) return;
+        if (!overlap(p.x, p.y, p.w, p.h, this.x + (this.dir > 0 ? 0 : C / 2), this.y, C / 2, C)) return;
+        p.sideBounce(this.dir, world);
+        this.cool = 0.25;
+        world.shake(1, 0.1);
+        world.fx.dust(this.x + (this.dir > 0 ? 0 : C), this.y + C / 2 + 2, 5, this.dir);
+        if (world.count) world.count('spring');
+      },
+      render(v) {
+        if (this.cool > 0.12) v.cell(this.x - this.dir * 2.5, this.y, '|', K.spring);   // squashed to the wall
+        else v.cell(this.x, this.y, this.dir > 0 ? ')' : '(', K.spring);
+      },
+    };
+  }
+
+  // A moving platform (m: what G.Level.findMovers found). G.Physics moves it; this draws it.
+  function mover(m) {
+    const x = m.cx * C, y = m.cy * C;
+    return {
+      type: 'mover', x, y, w: m.cols * C, h: m.rows * C, x0: x, y0: y,
+      ax: m.ax, len0: m.n0 * C, len1: m.n1 * C, vx: 0, vy: 0, px: x, py: y,
+      update() {},
+      render(v) {
+        const a = v.a == null ? 1 : v.a;
+        const dx = this.px + (this.x - this.px) * a, dy = this.py + (this.y - this.py) * a;
+        for (let j = 0; j < this.h; j += C) for (let i = 0; i < this.w; i += C) v.cell(dx + i, dy + j, '#', K.mover);
+      },
+    };
+  }
+
+  // the dotted lines the platforms run on, their home places included
+  function tracks(movers) {
+    const dots = [];
+    for (const m of movers) {
+      if (!m.ax) continue;
+      const from = (m.ax === 'x' ? m.cx : m.cy) - m.n0;
+      const n = m.n0 + m.n1 + (m.ax === 'x' ? m.cols : m.rows);
+      for (let i = 0; i < n; i++) dots.push(m.ax === 'x' ? [from + i, m.line] : [m.line, from + i]);
+    }
+    return {
+      type: 'tracks', dots,
+      update() {},
+      render(v) { for (const [x, y] of dots) v.cell(x * C, y * C - 2, '.', K.moverTrack); },
+    };
+  }
+
+  // Keys: take every one in the room and its locked doors (=) open. Drawn as a little o-' .
+  function key(cx, cy) {
+    return {
+      type: 'key', cx, cy, x: cx * C, y: cy * C, taken: false, t: Math.random() * 5,
+      update(dt, world) {
+        this.t += dt;
+        const p = world.player;
+        if (this.taken || !alive(p) || !overlap(p.x, p.y, p.w, p.h, this.x - 2, this.y - 2, C + 4, C + 4)) return;
+        this.taken = true;
+        world.fx.burst(this.x + C / 2, this.y + C / 2, K.key, ['*', '+', '.'], 10, 80);
+        const room = world.room;
+        room.keysLeft--;
+        if (room.keysLeft > 0) return;
+        for (const [x, y] of room.locks) {
+          room.grid[y][x] = ' ';
+          world.fx.burst(x * C + C / 2, y * C + C / 2, K.key, ['=', '-', '.'], 4, 60);
+        }
+        room.exits = G.Level.findExits(room);   // (a door in an edge is a way out now)
+        world.shake(1, 0.1);
+      },
+      render(v) {
+        if (this.taken) return;
+        const y = this.y + Math.sin(this.t * 3) * 1.2;
+        v.cell(this.x - 2.2, y, 'o', K.key);
+        v.cell(this.x + 1.6, y + 2.9, '-', K.key);    // ('-' is drawn high, as a thin floor)
+        v.cell(this.x + 3, y + 3, "'", K.key);
+      },
+    };
+  }
+
+  // Switch blocks (A and B cells): drawn solid or as a faint outline; every dash swaps them.
+  function switches(room) {
+    return {
+      type: 'switches', flip: room.flip, flash: 0,
+      update(dt) {
+        if (this.flash > 0) this.flash -= dt;
+        if (this.flip !== room.flip) { this.flip = room.flip; this.flash = O.SWITCH_FLASH; }
+      },
+      render(v) {
+        room.switches.forEach((g, i) => {
+          const on = (g.kind === 'B') === room.flip, waiting = on && room.waits.includes(i);
+          const [ch, color] = g.kind === 'A' ? ['&', K.switchA] : ['8', K.switchB];
+          for (const [x, y] of g.cells) {
+            if (!on || waiting) { v.cell(x * C, y * C, ':', color, waiting ? 0.75 : 0.4); continue; }
+            v.cell(x * C, y * C, ch, color);
+            if (this.flash > 0) v.cell(x * C, y * C, ch, '#ffffff', this.flash / O.SWITCH_FLASH * 0.7);
+          }
+        });
       },
     };
   }
@@ -247,5 +354,5 @@ G.Objects = (function () {
     };
   }
 
-  return { crystal, spring, crumble, collectible, checkpoint, door };
+  return { crystal, spring, sideSpring, mover, tracks, key, switches, crumble, collectible, checkpoint, door };
 })();

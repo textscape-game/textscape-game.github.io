@@ -255,7 +255,7 @@ def unmask(data, mask):
 
 def read_message(f):
     """Read one complete message: returns (opcode, payload bytes)."""
-    parts, first_op = [], None
+    parts, size, first_op = [], 0, None
     while True:
         b1, b2 = read_exact(f, 2)
         fin, op = b1 & 0x80, b1 & 0x0F
@@ -274,8 +274,11 @@ def read_message(f):
             return op, data
         if first_op is None:
             first_op = op
-        parts.append(data)
-        if sum(len(p) for p in parts) > MAX_FRAME:
+        size += n
+        if data:                            # (empty pieces would pile up without ever reaching the limit)
+            parts.append(data)
+        if size > MAX_FRAME:                # (a running total: summing the parts each time let a message
+                                            # in thousands of tiny pieces keep the server busy for minutes)
             raise ConnectionError('message too big')
         if fin:
             return first_op, b''.join(parts)

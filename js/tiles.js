@@ -1,26 +1,35 @@
 'use strict';
 // Tile legend: the characters a level map may contain, with their color on screen, their name in
 // the editor (at most 12 letters) and, if it differs from the map character, the glyph drawn.
+// (Colors are getters: a theme can change them, G.useTheme in js/config.js.)
 // What each one does lives in the code that handles it: walls and crumble blocks in G.Physics,
 // spikes and death squares in the player, objects (crystal, spring, collectible, checkpoint) in G.Objects.
 (function () {
   const K = G.CFG.COLORS;
   G.TILES = {
-    ' ': { name: 'eraser', color: K.text },
-    '#': { name: 'wall', color: K.wall },
-    '^': { name: 'spike up', color: K.spike },
-    'v': { name: 'spike down', color: K.spike },
-    '<': { name: 'spike left', color: K.spike },
-    '>': { name: 'spike rt', color: K.spike },
-    '-': { name: 'platform', color: K.platform },
-    '%': { name: 'crumble', color: K.crumble },
+    ' ': { name: 'eraser', get color() { return K.text; } },
+    '#': { name: 'wall', get color() { return K.wall; } },
+    '^': { name: 'spike up', get color() { return K.spike; } },
+    'v': { name: 'spike down', get color() { return K.spike; } },
+    '<': { name: 'spike left', get color() { return K.spike; } },
+    '>': { name: 'spike rt', get color() { return K.spike; } },
+    '-': { name: 'platform', get color() { return K.platform; } },
+    '%': { name: 'crumble', get color() { return K.crumble; } },
     '+': { name: 'crystal', get color() { return K.crystal; } },   // the player's secondary color
-    'T': { name: 'spring', color: K.spring },
-    '*': { name: 'collect', color: K.collectible },
+    'T': { name: 'spring', get color() { return K.spring; } },
+    '*': { name: 'collect', get color() { return K.collectible; } },
     '@': { name: 'spawn', get color() { return K.accent; } },     // the player's primary color
-    'F': { name: 'checkpoint', color: K.checkpoint },               // a flag: respawn here (this room)
-    'X': { name: 'death square', color: K.spike, glyph: '#' },      // kills from every side
-    'D': { name: 'sealed door', color: K.door, glyph: '|' },        // built-in levels only (level 20's secret): the editor turns it into a wall
+    'F': { name: 'checkpoint', get color() { return K.checkpoint; } },               // a flag: respawn here (this room)
+    'X': { name: 'death square', get color() { return K.spike; }, glyph: '#' },      // kills from every side
+    'D': { name: 'sealed door', get color() { return K.door; }, glyph: '|' },        // built-in levels only (level 20's secret): the editor turns it into a wall
+    '~': { name: 'moving floor', get color() { return K.mover; }, glyph: '#' },      // a box of them is one moving platform
+    ':': { name: 'track', get color() { return K.moverTrack; } },                    // a straight line of it beside a platform
+    '(': { name: 'spring left', get color() { return K.spring; } },                  // side springs: ( sits on a wall at its right
+    ')': { name: 'spring right', get color() { return K.spring; } },                 // ) on a wall at its left
+    'k': { name: 'key', get color() { return K.key; } },                             // all of a room's keys open its locked doors
+    '=': { name: 'locked door', get color() { return K.key; } },
+    'A': { name: 'switch A', get color() { return K.switchA; }, glyph: '&' },        // switch blocks: every dash swaps which is solid
+    'B': { name: 'switch B', get color() { return G.mixColor(K.bg, K.switchB, 0.55); }, glyph: '8' },   // (open at first: faint)
   };
 
   // The editor's tile groups: a number key opens a group, a second number picks a tile in it
@@ -29,7 +38,8 @@
     { name: 'ground', tiles: ['#', '-', '%'] },
     { name: 'player', tiles: ['@', 'F'] },
     { name: 'hazards', tiles: ['^', 'v', '<', '>', 'X'] },
-    { name: 'objects', tiles: ['+', 'T', '*'] },
+    { name: 'objects', tiles: ['+', 'T', '*', '(', ')'] },
+    { name: 'gadgets', tiles: ['~', ':', 'k', '=', 'A', 'B'] },
   ];
   // every brush: the eraser, then the groups' tiles
   G.PALETTE = [' '].concat(...G.TILE_GROUPS.map(g => g.tiles));
@@ -44,5 +54,7 @@
     '*': [0, 0.14],
     '<': [0.12, 0],
     '>': [-0.12, 0],
+    '(': [0.2, 0],
+    ')': [-0.2, 0],
   };
 })();

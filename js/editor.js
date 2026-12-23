@@ -247,7 +247,7 @@ G.Editor = (function () {
   }
   function copyJs() {
     // as a community level (js/levels/community.js explains the fields)
-    const lv = plainLevel(), id = lv.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'level';
+    const lv = plainLevel(), id = slug(lv.name);
     const text = 'G.COMMUNITY_LEVELS.push(' + JSON.stringify(Object.assign({ id, author: '' }, lv), null, 2) + ');\n';
     const fallback = () => G.UI.showModal('Copy this text (Ctrl+C), then paste it at the end of js/levels/community.js:', text);
     if (navigator.clipboard && window.isSecureContext) {
@@ -322,8 +322,9 @@ G.Editor = (function () {
     }
     if (code !== 'Delete') E.delArm = 0;
     if (code === 'Space') return;    // held with a drag, it moves the view (X is the eraser)
-    if (k && k.length === 1 && G.PALETTE.includes(k)) { E.brush = k; return; }
-    const dm = /^Digit([0-9])$/.exec(code);   // 1-4: open that tile group
+    // (a 'B' without Shift is Caps Lock on the bottom-exit key, not the switch block)
+    if (k && k.length === 1 && G.PALETTE.includes(k) && !(k === 'B' && !ev.shift)) { E.brush = k; return; }
+    const dm = /^Digit([0-9])$/.exec(code);   // 1-5: open that tile group
     if (dm) { if (G.TILE_GROUPS[+dm[1] - 1]) E.pick = +dm[1] - 1; return; }
     // arrows move the view by whole cells on screen: more map cells when zoomed out
     const step = Math.max(1, Math.round((ev.shift ? 8 : 1) / E.zoom));
@@ -379,14 +380,16 @@ G.Editor = (function () {
   }
 
   // ---------- tile groups and the palette row ----------
-  // The bottom row: the eraser, then each group's number followed by its tiles, two columns apart.
+  // The bottom row: the eraser, then each group's number with its tiles right after it, a column
+  // between groups (any wider and the brush's name would not fit).
   const PAL = (function () {
     const tiles = [{ col: 1, ch: ' ' }], groups = [];
     let col = 3;
     G.TILE_GROUPS.forEach((g, gi) => {
       groups.push({ col, g: gi });
-      col += 2;
-      for (const ch of g.tiles) { tiles.push({ col, ch }); col += 2; }
+      col += 1;
+      for (const ch of g.tiles) { tiles.push({ col, ch }); col += 1; }
+      col += 1;
     });
     return { tiles, groups, nameCol: col };   // the brush's name goes after the last tile
   })();
@@ -431,8 +434,7 @@ G.Editor = (function () {
     if (e.shiftKey) { E.drag = { mode: 'rect', start: c, ch }; return; }
     pushUndo();
     setCell(c.cx, c.cy, ch);
-    E.drag = { mode: 'paint', last: c, ch: ch === '@' ? ' ' : ch, first: ch };
-    if (ch === '@') E.drag = { mode: 'none' };
+    E.drag = ch === '@' ? { mode: 'none' } : { mode: 'paint', last: c, ch };   // (one spawn per room: placed, not painted)
   }
   function onMouseMove(e) {
     if (G.Game.scene !== 'editor') return;
@@ -445,7 +447,7 @@ G.Editor = (function () {
       clampCam();
     } else if (d.mode === 'paint') {
       const c = mouseCell();
-      if (c) { line(d.last.cx, d.last.cy, c.cx, c.cy, d.first); d.last = c; }
+      if (c) { line(d.last.cx, d.last.cy, c.cx, c.cy, d.ch); d.last = c; }
     }
   }
   function onMouseUp() {
@@ -469,7 +471,7 @@ G.Editor = (function () {
     e.preventDefault();
     if (E.help || G.UI.modalOpen || G.UI.asking()) return;
     E.mouse = G.Render.eventPos(e);
-    let dy = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 600 : 1);   // lines, pages -> pixels
+    let dy = G.UI.wheelPx(e);
     if (!dy) return;
     if (Math.abs(dy) >= WHEEL_STEP) { E.wheel = 0; zoomStep(dy < 0 ? 1 : -1); return; }
     if (e.ctrlKey) dy *= 4;   // a pinch sends tiny steps
@@ -529,15 +531,16 @@ G.Editor = (function () {
     if (E.msgT > 0) r.text(0, 0, E.msg.slice(0, COLS), E.msgErr ? K.error : K.warn);
     else {
       r.text(0, 0, status.slice(0, COLS), K.textDim);
-      if (v.errors.length) {
-        const e = '! ' + v.errors[0].replace(/^room: /, '');
-        r.textRight(COLS, 0, e.slice(0, 24), K.error);
+      const problem = v.errors[0] || v.warnings[0];
+      if (problem) {
+        const e = '! ' + problem.replace(/^room: /, '');
+        r.textRight(COLS, 0, e.slice(0, 24), v.errors.length ? K.error : K.warn);
       }
     }
     // zoom, in the map's bottom-right corner (when it isn't 100%)
     if (Math.abs(z - 1) > 1e-6) {
       const zt = ' zoom ' + Math.round(z * 100) + '% ';
-      r.fillCells(COLS - zt.length, VTOP + VROWS - 1, zt.length, 1, 'rgba(11,13,18,0.85)');
+      r.fillCells(COLS - zt.length, VTOP + VROWS - 1, zt.length, 1, G.bgA(0.85));
       r.textRight(COLS, VTOP + VROWS - 1, zt, K.textDim);
     }
 
@@ -578,7 +581,7 @@ G.Editor = (function () {
   const HELP = [
     [['DRAW', [
       ['left drag', 'paint'], ['right drag', 'erase'], ['shift+drag', 'fill a box'],
-      ['1-4', 'tile groups'], ['# % ^ ...', 'type a tile'], ['X', 'eraser'],
+      ['1-5', 'tile groups'], ['# % ^ ...', 'type a tile'], ['X', 'eraser'],
     ]], ['VIEW', [
       ['wheel', 'zoom in / out'], ['Z', 'fit room/100%'], ['arrows', 'move the view'],
       ['shift+arrow', 'move faster'], ['space+drag', 'move the view'], ['middle drag', 'move the view'],
@@ -598,9 +601,7 @@ G.Editor = (function () {
   function drawHelp() {
     const r = R();
     r.box(0, 0, COLS, CFG.SCREEN_ROWS);
-    const title = ' LEVEL EDITOR HELP ';
-    r.fillCells(Math.floor((COLS - title.length) / 2), 0, title.length, 1, K.bg);
-    r.titleCenter(0, title);
+    r.caption(0, ' LEVEL EDITOR HELP ');
     const COL = [[2, 11], [28, 12]];   // each column: where it starts, how wide its keys are
     let row = 2;
     for (const band of HELP) {

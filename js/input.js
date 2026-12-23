@@ -4,12 +4,12 @@
 // Actions come from the player's key bindings (G.Binds, see CFG.DEFAULT_BINDS) plus fixed keys.
 G.Input = (function () {
   const heldCodes = new Set();
-  let downQ = new Set(), upQ = new Set(), repQ = new Set();
+  const downQ = new Set(), repQ = new Set();
   let pending = [];
   let capture = null;            // callback while the Controls screen waits for a key
   let textFn = null;             // callback while a text box (chat, name...) is open: gets every key
   let actions = {};              // action -> [KeyboardEvent.code]
-  const state = { held: {}, hit: {}, rel: {}, rep: {}, events: [] };
+  const state = { held: {}, hit: {}, rep: {}, events: [] };
   const CTRL_PREVENT = new Set(['KeyZ', 'KeyY', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
   // "Shift" in a binding means either Shift key, etc.
   const PSEUDO = {
@@ -72,10 +72,7 @@ G.Input = (function () {
     repQ.add(e.code);
     pending.push({ key: e.key, code: e.code, ctrl: ctrl && !e.altKey, shift: e.shiftKey, alt: e.altKey, repeat: e.repeat });
   }
-  function onKeyUp(e) {
-    heldCodes.delete(e.code);
-    upQ.add(e.code);
-  }
+  function onKeyUp(e) { heldCodes.delete(e.code); }
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', onKeyUp);
   window.addEventListener('blur', clear);
@@ -108,23 +105,22 @@ G.Input = (function () {
 
   function step() {
     for (const a in actions) {
-      let h = false, d = false, u = false, r = false;
+      let h = false, d = false, r = false;
       for (const c of actions[a]) {
         if (heldCodes.has(c)) h = true;
         if (downQ.has(c)) d = true;
-        if (upQ.has(c)) u = true;
         if (repQ.has(c)) r = true;
       }
-      state.held[a] = h; state.hit[a] = d; state.rel[a] = u && !h; state.rep[a] = r;
+      state.held[a] = h; state.hit[a] = d; state.rep[a] = r;
     }
     state.events = pending;
     pending = [];
-    downQ.clear(); upQ.clear(); repQ.clear();
+    downQ.clear(); repQ.clear();
     if (labelsDirty) { labelsDirty = false; G.Store.set('keylabels', labels); }
   }
 
   function clear() {
-    heldCodes.clear(); downQ.clear(); upQ.clear(); repQ.clear(); pending = [];
+    heldCodes.clear(); downQ.clear(); repQ.clear(); pending = [];
   }
 
   // Wait for the next key press and hand its code to fn (used by the Controls screen).

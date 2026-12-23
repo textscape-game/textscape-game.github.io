@@ -12,6 +12,24 @@
 // Letters like c with a caron show as plain c (the game draws ASCII only).
 G.CHANGELOG = [
   {
+    version: '1.11',
+    date: '2026-12-23',
+    title: '',
+    changes: [
+      'rebuilt all 20 main levels, they are harder and have moving platforms, side springs, keys and switch blocks now',
+      'what you unlocked stays unlocked, but best times and collectibles start over',
+      'daily challenge: two new ones every day with a twist, each stays open for 7 days',
+      'endless climb: climb as high as you can before the static gets you',
+      'medals for fast times, and a ghost of your best run to race against',
+      'copy your ghost in the level select and send it to a friend',
+      'mirror levels: beat a level to play it flipped',
+      'multiplayer: race the others from the pause menu, and emotes on 1-6',
+      'cosmetics shop: spend the collectibles you find, with over 70 new hats, effects, pets and themes',
+      'added 54 achievements, some give you extra * for the shop',
+      'new title screen, and the new objects are in the level editor too',
+    ],
+  },
+  {
     version: '1.10',
     date: '2026-12-15',
     title: '',

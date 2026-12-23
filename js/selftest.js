@@ -351,6 +351,132 @@ G.SelfTest = (function () {
       return { pass: broke > 0 && back > 0 && Math.abs(back - broke - want) <= 2, info: back > 0 ? 'gone for ' + (back - broke) + ' frames (want ' + want + ')' : 'did not come back' };
     });
 
+    // ---------- moving platforms, side springs, keys, switch blocks ----------
+    // a box room (floor from row 20) with extra cells: { 'x,y': ch }
+    const roomWith = (cells) => boxRoom(56, 22, 20, (x, y) => cells[x + ',' + y] || null);
+    // the same character at x0..x1, y0..y1
+    const fill = (cells, ch, x0, x1, y0, y1) => {
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) cells[x + ',' + y] = ch;
+      return cells;
+    };
+    const wideCells = () => fill(fill({}, '~', 10, 12, 12, 12), ':', 13, 20, 12, 12);   // 8 cells to the right
+    const liftCells = () => fill(fill({}, '~', 10, 12, 14, 14), ':', 11, 11, 8, 13);    // 6 cells up
+
+    T('moving platform carries you there and back', () => {
+      const ride = (cells, cy) => {
+        const w = mkWorld(roomWith(cells)); const p = mkPlayer(w, 11, cy);
+        const m = w.room.movers[0], at = p.x - m.x;
+        let off = 0, far = 0;
+        sim(w, p, 170, () => ({}), () => {
+          if (!p.onGround || p.y + p.h !== m.y || p.x - m.x !== at) off++;
+          far = Math.max(far, Math.abs(m.x - m.x0) + Math.abs(m.y - m.y0));
+        });
+        return { off, far, dead: w.dead };
+      };
+      const a = ride(wideCells(), 11), b = ride(liftCells(), 13);
+      return { pass: a.far === 8 * C && b.far === 6 * C && !a.off && !b.off && !a.dead && !b.dead,
+        info: 'went ' + a.far + '/' + b.far + ', frames off it ' + a.off + '/' + b.off };
+    });
+
+    T('moving platform carries you hanging', () => {
+      const w = mkWorld(roomWith(fill(fill({}, '~', 20, 20, 9, 12), ':', 21, 26, 9, 9)));
+      const p = mkPlayer(w, 19, 10), m = w.room.movers[0];
+      p.x = m.x - p.w;
+      let off = 0, far = p.x;
+      const x0 = p.x;
+      sim(w, p, 90, () => ({ grab: true, right: true }), (f, q) => {
+        if (f > 1 && (q.state !== 'climb' || q.x + q.w !== m.x)) off++;
+        far = Math.max(far, q.x);
+      });
+      return { pass: !off && far - x0 >= 5 * C && !w.dead, info: 'carried ' + (far - x0) + ', frames off it ' + off };
+    });
+
+    T('jump off a moving platform gains speed', () => {
+      const jump = (cells, cy) => {
+        const w = mkWorld(roomWith(cells)); const p = mkPlayer(w, 11, cy);
+        let vx = 0, vy = 0;
+        sim(w, p, 60, f => ({ jump: f === 10 }), (f, q) => { if (f === 10) { vx = q.vx; vy = q.vy; } });
+        const m = w.room.movers[0];
+        return { vx, vy, back: !w.dead && p.y + p.h <= m.y };
+      };
+      const a = jump(wideCells(), 11), b = jump(liftCells(), 13), v = CFG.OBJ.MOVER_SPEED;
+      return { pass: a.vx === v && a.vy === -P.JUMP_SPEED && b.vy === -P.JUMP_SPEED - v && b.back,
+        info: 'vx ' + a.vx.toFixed(0) + ', up ' + (-b.vy).toFixed(0) + (b.back ? '' : ', sank into it') };
+    });
+
+    T('squeezed by a moving platform: dead', () => {
+      const push = (wall) => {
+        const cells = fill(fill({}, '~', 20, 21, 19, 19), ':', 22, 29, 19, 19);
+        if (wall) fill(cells, '#', 30, 30, 1, 19);
+        const w = mkWorld(roomWith(cells)); const p = mkPlayer(w, 28, 19);
+        sim(w, p, 70, () => ({}), () => !w.dead);
+        return { dead: w.dead, x: p.x };
+      };
+      const a = push(true), b = push(false);
+      return { pass: a.dead && !b.dead && b.x >= 30 * C, info: 'wall: ' + (a.dead ? 'dead' : 'alive') + ', none: pushed to ' + b.x };
+    });
+
+    T('side spring throws you off, refills', () => {
+      const hit = (dir) => {
+        const wx = dir < 0 ? 30 : 10;
+        const cells = fill({}, '#', wx, wx, 1, 19);
+        cells[(wx + dir) + ',18'] = dir < 0 ? '(' : ')';
+        const w = mkWorld(roomWith(cells)); const p = mkPlayer(w, wx + dir, 16);
+        p.x = dir < 0 ? wx * C - p.w : (wx + 1) * C;
+        p.dashes = 0; p.stamina = 0;
+        let got = null;
+        sim(w, p, 40, () => ({}), (f, q) => { if (q.vx !== 0) { got = [q.vx, q.vy, q.dashes, q.stamina]; return false; } });
+        return got || [0, 0, 0, 0];
+      };
+      const l = hit(-1), r = hit(1);
+      const ok = (g, d) => g[0] === d * P.SIDE_SPRING_H && g[1] === -P.SIDE_SPRING_V && g[2] === 1 && g[3] === P.STAMINA_MAX;
+      // speed you already have that way and upward is added, speed against it is not taken off
+      const add = (vx, vy) => { const w = mkWorld(roomWith({})), p = mkPlayer(w, 20, 10); p.vx = vx; p.vy = vy; p.sideBounce(1, w); return [p.vx, p.vy]; };
+      const a = add(100, -50), b = add(-100, 50), H = P.SIDE_SPRING_H, V = P.SIDE_SPRING_V;
+      const stacks = a[0] === H + 100 && a[1] === -V - 50 && b[0] === H && b[1] === -V;
+      return { pass: ok(l, -1) && ok(r, 1) && stacks, info: '( vx ' + l[0] + ', ) vx ' + r[0] + ', dashes ' + l[2] + '/' + r[2] };
+    });
+
+    T('all keys open the locked doors', () => {
+      const cells = fill({}, '=', 30, 30, 1, 19);
+      cells['12,19'] = 'k'; cells['18,19'] = 'k';
+      const w = mkWorld(roomWith(cells)); const p = mkPlayer(w, 8, 19);
+      let early = null;
+      sim(w, p, 200, () => ({ right: true }), () => {
+        if (early === null && w.room.keysLeft === 1) early = w.room.grid[19][30];
+      });
+      return { pass: early === '=' && w.room.keysLeft === 0 && w.room.grid[5][30] === ' ' && p.x > 31 * C,
+        info: 'after one key: ' + early + ', left ' + w.room.keysLeft + ', x ' + p.x };
+    });
+
+    T('dash swaps switch blocks, no trap', () => {
+      const w = mkWorld(roomWith(fill(fill({}, 'B', 18, 23, 10, 10), 'A', 40, 40, 15, 15)));
+      const p = mkPlayer(w, 20, 10);
+      const solid = (cx, cy) => G.Physics.solidRect(w.room, cx * C, cy * C, C, C);
+      const before = solid(40, 15) && !solid(20, 10);
+      let waited = false;
+      sim(w, p, 12, f => ({ right: true, dash: f === 0 }), () => { if (w.room.waits.length) waited = true; });
+      return { pass: before && waited && !w.room.waits.length && !solid(40, 15) && solid(20, 10) && p.x > 24 * C,
+        info: (waited ? 'waited, ' : 'did not wait, ') + 'x ' + p.x + ', B ' + (solid(20, 10) ? 'solid' : 'open') };
+    });
+
+    T('plain rooms have no new objects', () => {
+      const r = boxRoom(56, 22, 20);
+      return { pass: r.movers.length === 0 && !r.switches && r.keysLeft === 0 && !r.locks.length,
+        info: 'movers ' + r.movers.length + ', switches ' + !!r.switches };
+    });
+
+    T('checker warns about loose parts', () => {
+      const warns = (cells) => {
+        const map = rowsOf(56, 22, (x, y) => cells[x + ',' + y] || (x === 2 && y === 2 ? '@' : ' '));
+        return G.Level.validateRoom({ map }, 'r');
+      };
+      const bad = warns({ '10,5': '~', '20,8': ':', '30,9': '=' });
+      const good = warns(Object.assign(wideCells(), { '30,9': '=', '31,9': 'k' }));
+      return { pass: !bad.errors.length && bad.warnings.length === 3 && !good.errors.length && !good.warnings.length,
+        info: bad.warnings.length + ' and ' + good.warnings.length + ' warnings' };
+    });
+
     return results;
   }
 

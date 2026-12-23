@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <title>Textscape</title>
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <link rel="stylesheet" href="style.css?v=36f651b8">
+  <link rel="stylesheet" href="style.css?v=0100842f">
 </head>
 <body>
   <canvas id="screen" tabindex="0"></canvas>
@@ -21,28 +21,38 @@
 
   <!-- Classic scripts (not modules) so the page also works when opened straight from disk.
        ?v=... is a stamp of the file's contents: after an update browsers can't mix in old copies. -->
-  <script src="js/config.js?v=d1d686b2"></script>
-  <script src="js/storage.js?v=a64922b2"></script>
+  <script src="js/config.js?v=d19440cf"></script>
+  <script src="js/storage.js?v=6251fa8e"></script>
   <!-- (the list of updates: loaded early, so a typo in it only hides the "what's new" popup) -->
-  <script src="js/changelog.js?v=2ecd3f0b"></script>
-  <!-- (cosmetics and achievements: the one file to add them to) -->
-  <script src="js/cosmetics.js?v=7355a245"></script>
-  <script src="js/input.js?v=20e761bc"></script>
-  <script src="js/tiles.js?v=cc372d00"></script>
-  <script src="js/level.js?v=b05d249b"></script>
-  <script src="js/objects.js?v=be9fcf5d"></script>
-  <script src="js/particles.js?v=05c264d6"></script>
-  <script src="js/player.js?v=92e7606b"></script>
+  <script src="js/changelog.js?v=7ac5358b"></script>
+  <!-- (achievements, the cosmetic items, and the engine for both) -->
+  <script src="js/achievements.js?v=02ce3568"></script>
+  <script src="js/cosmetics-items.js?v=ff200a72"></script>
+  <script src="js/cosmetics.js?v=100145b0"></script>
+  <script src="js/input.js?v=8eb80081"></script>
+  <script src="js/tiles.js?v=19ca7d93"></script>
+  <script src="js/level.js?v=5556dd3f"></script>
+  <script src="js/objects.js?v=e8f9c423"></script>
+  <script src="js/particles.js?v=d50798a8"></script>
+  <script src="js/player.js?v=90308949"></script>
   <script src="js/font.js?v=7dce2efd"></script>
-  <script src="js/render.js?v=a9add699"></script>
-  <script src="js/levels/main.js?v=6362208d"></script>
+  <script src="js/render.js?v=3a0ccd51"></script>
+  <script src="js/demo.js?v=93b6b60c"></script>
+  <script src="js/levels/main.js?v=bb1e77dc"></script>
   <script src="js/levels/community.js?v=028b79a5"></script>
-  <script src="js/game.js?v=b83dfa12"></script>
-  <script src="js/ui.js?v=d0c4c871"></script>
+  <script src="js/game.js?v=7c2ddfcf"></script>
+  <script src="js/ui.js?v=22cf9c17"></script>
+  <!-- (ghosts and medals, the daily challenge, the climb, seasons) -->
+  <script src="js/ghost.js?v=48c14d89"></script>
+  <script src="js/daily.js?v=e307021d"></script>
+  <script src="js/levels/climb.js?v=9b633e04"></script>
+  <script src="js/climb.js?v=f4b95330"></script>
+  <script src="js/seasons.js?v=50d1a131"></script>
   <script src="js/controls.js?v=8c20cbc0"></script>
-  <script src="js/editor.js?v=d39eb01d"></script>
-  <script src="js/net.js?v=0e962e44"></script>
+  <script src="js/editor.js?v=6aa31fb0"></script>
+  <script src="js/net.js?v=edd4da3b"></script>
+  <script src="js/party.js?v=1a96f019"></script>
   <script src="js/p2p.js?v=d4e4665b"></script>
-  <script src="js/selftest.js?v=b47eb8ab"></script>
+  <script src="js/selftest.js?v=3832d432"></script>
 </body>
 </html>

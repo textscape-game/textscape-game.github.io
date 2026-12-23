@@ -1,0 +1,514 @@
+'use strict';
+// Multiplayer extras: emotes (keys 1-6) and races. Nothing here is known to the server: it all goes
+// through G.Net.event, which reaches everyone else in the game. A message can be lost, come late or
+// twice, or be made up by a changed copy of the game, so each one is checked, and a second one like
+// it changes nothing.
+//
+// A race, message by message ({ k: 'race', a, race: its id, ... }):
+//   inv { lv }         an invitation: a level of the game (b: x: u:) or a tower (t:<seed>)
+//   yes, no            the answers (no after yes: stepped out again)
+//   off                called off before the start
+//   go { with: [ids] } from whoever invited: these players start now
+//   at { v }           a racer is in room v / has climbed v cells (sent again now and then)
+//   end { v, time, assisted }   finished, or the tower is over; out { v }: gave up
+// No clocks are compared: everyone's own run time counts, so lag gives nobody an advantage.
+G.Party = (function () {
+  const CFG = G.CFG, C = CFG.CELL, K = CFG.COLORS, COLS = CFG.VIEW_COLS;
+  const EMOTES = [[':)', 'good'], [':(', 'playerNoDash'], ['<3', 'error'], ['gg', 'warn'], ['?!', 'text'], ['zzz', 'textDim']];
+  const EMOTE_TIME = 2, EMOTE_IN = 1;
+  const EMOTE_OUT = 1.2;       // a bit slower than what is accepted, so uneven delays drop nothing
+  const ASK = 12;              // seconds an invitation stays open
+  const GRACE = 1.5;           // whoever invited waits this much longer, for answers on their way
+  const NO_START = 15;         // joined, and the start never came
+  const LAST = 300;            // seconds the others get after the first finish
+  const AGAIN = 5;             // our own place in the race is sent again this often (messages get lost)
+  const MAX_RACERS = 16, MAX_TIME = 36000, MAX_CELLS = 100000;
+  const N = () => G.Net;
+  const S = () => G.Play.state;
+  const R = () => G.Render;
+
+  let clock = 0, real = null;
+  let own = null;              // my invitation: { id, lv, info, yes: Set, no: Set, until, now }
+  let lastOwn = -99;
+  let asks = [];               // invitations to me: { id, from, name, color, lv, info, until, cant }
+  let joined = null;           // the one I said yes to, until it starts
+  let toStart = null;          // the race that starts on the next step
+  let race = null;             // the race I'm in, until it's over (its results stay in the screen)
+  let results = null;          // a tower race that just ended: its results are shown on the next step
+  let starting = false;        // the run that begins right now is the race's
+  const open = new Map();      // every invitation still out: id -> { from, until } (one race at a time)
+  const lastAsk = new Map();   // player -> when their last invitation came
+  const emotes = new Map();    // player (0: me) -> { n, at }
+  let hinted = false, onFor = 0;
+
+  // ---------- records ----------
+  const FIELDS = ['races', 'wins', 'emotes'];
+  function clean(raw) {
+    const r = raw && typeof raw === 'object' ? raw : {}, out = {};
+    for (const f of FIELDS) out[f] = Number.isInteger(r[f]) && r[f] > 0 && r[f] <= 1e6 ? r[f] : 0;
+    return out;
+  }
+  const summary = () => clean(G.Store.get('party', {}));
+  function add(what) {
+    const r = summary();
+    for (const f of what) r[f] = Math.min(r[f] + 1, 1e6);
+    G.Store.set('party', clean(r));
+    G.Cosmetics.check();
+  }
+  G.SaveFile.addRecords('party', {
+    all: summary,
+    merge(raw) {
+      const a = summary(), b = clean(raw);
+      if (!FIELDS.some(f => b[f] > a[f])) return false;
+      for (const f of FIELDS) a[f] = Math.max(a[f], b[f]);
+      G.Store.set('party', a);
+      return true;
+    },
+    reset() { G.Store.set('party', clean()); },
+  });
+
+  // ---------- emotes ----------
+  function emoteKey(code) {
+    const m = /^(?:Digit|Numpad)([1-6])$/.exec(code);
+    return m && !G.Binds.usesOf(code).length ? +m[1] : 0;   // (a key the game itself uses stays that)
+  }
+  function showEmote(id, n) { emotes.set(id, { n, at: clock }); }
+  function sendEmote(n) {
+    const e = emotes.get(0);
+    if (e && clock - e.at < EMOTE_OUT) return;
+    showEmote(0, n);
+    N().event({ k: 'emote', n });
+    add(['emotes']);
+  }
+  function drawEmote(id, x, y, alpha) {
+    const e = emotes.get(id), t = e ? clock - e.at : EMOTE_TIME;
+    if (t >= EMOTE_TIME) return;
+    const [text, color] = EMOTES[e.n - 1];
+    const a = Math.min(1, t / 0.12, (EMOTE_TIME - t) / 0.6) * (alpha == null ? 1 : alpha);
+    if (a > 0) R().label(x, y - C - 5 * t / EMOTE_TIME, [[text, K[color]]], a, 0.85);
+  }
+  function drawOwnEmote(s, a) {
+    const p = s.player;
+    if (!emotes.has(0) || !p || p.state === 'dead') return;
+    let y = p.drawY(a) - 1.5 - G.Cosmetics.top(G.Cosmetics.equipped('look'));
+    if (G.Settings.counter && G.Settings.counterAt === 'above' && p.countT > 0) y -= C;
+    drawEmote(0, p.drawX(a) + p.w / 2, y, 1);
+  }
+
+  // ---------- what a race is on ----------
+  // -> { tower, seed, level, name, locked, cant: why I can't join } or null (not something to race on)
+  function about(lv) {
+    if (typeof lv !== 'string') return null;
+    if (/^t:[a-z0-9-]{1,20}$/.test(lv)) {
+      return { tower: true, seed: lv.slice(2), name: 'a tower', cant: G.Climb && G.Climb.start ? '' : 'this version has no towers' };
+    }
+    if (!/^[bxu]:[A-Za-z0-9_-]{1,40}$/.test(lv)) return null;
+    const level = G.Levels.byKey(lv);
+    if (!level) return { name: 'another level', cant: "this version of the game doesn't have it" };
+    if (G.Levels.isSecret(level) && !G.Levels.gauntletVisible()) return { name: 'a secret level', cant: "you haven't found it yet" };
+    return { level, name: G.Levels.keyOf(level)[0] === 'u' ? level.name : G.Levels.title(level), locked: !G.Levels.allowed(level), cant: '' };
+  }
+  // the level being played, if it's one to race on
+  function here() {
+    const s = S();
+    const info = s.live && !s.fromEditor ? about(s.key) : null;
+    return info && info.level === s.level && !info.cant ? { lv: s.key, info } : null;
+  }
+
+  const send = (a, id, more) => N().event(Object.assign({ k: 'race', a, race: id }, more));
+  const others = () => N().players.filter(p => !N().isMuted(p));
+  const racing = () => !!race && !race.over;
+  function canStart() { return N().connected && others().length > 0 && !racing() && !own && !joined && !toStart && !open.size; }
+
+  // ---------- inviting ----------
+  function invite(lv) {
+    if (!canStart()) return "that doesn't work right now";
+    if (clock - lastOwn < 4) return 'one moment...';
+    const info = about(lv);
+    if (!info || info.cant) return "that doesn't work right now";
+    const id = Array.from({ length: 8 }, () => Math.floor(Math.random() * 36).toString(36)).join('');
+    own = { id, lv, info, yes: new Set(), no: new Set(), until: clock + ASK + GRACE, now: false };
+    lastOwn = clock;
+    send('inv', id, { lv });
+    return '';
+  }
+  function callOff() {
+    if (!own) return;
+    send('off', own.id);
+    own = null;
+  }
+  function checkOwn() {
+    const list = others();
+    for (const id of own.yes) if (!list.some(p => p.id === id)) own.yes.delete(id);
+    if (!N().inGame || !list.length) { own = null; raceMsg('nobody else is here'); return; }
+    const all = list.every(p => own.yes.has(p.id) || own.no.has(p.id));
+    if (!all && clock < own.until && !(own.now && own.yes.size)) return;
+    const o = own;
+    if (!o.yes.size) { callOff(); raceMsg('nobody joined this time'); return; }
+    own = null;
+    const ids = [N().id].concat([...o.yes]).slice(0, MAX_RACERS);
+    send('go', o.id, { with: ids });
+    begin(o.id, o.lv, o.info, ids);
+  }
+
+  // ---------- being invited ----------
+  function onInvite(m, p) {
+    const info = about(m.lv);
+    if (!info || open.has(m.race) || clock - (lastAsk.has(p.id) ? lastAsk.get(p.id) : -99) < 3) return;
+    lastAsk.set(p.id, clock);
+    dropFrom(p.id);          // (one from each player)
+    open.set(m.race, { from: p.id, until: clock + ASK + GRACE });
+    if (own) {
+      // both at the same moment: the one with the lower number stays, the same choice on both sides
+      if (p.id > N().id) { open.delete(m.race); return; }
+      if (own.yes.size) { send('no', m.race); return; }
+      callOff();
+      raceMsg(p.name + ' was a moment faster');
+    }
+    const busy = joined || toStart || (racing() && race.me.state === 'run');
+    if (busy || info.cant) send('no', m.race);
+    if (busy) return;
+    asks.push({ id: m.race, from: p.id, name: p.name, color: p.color, lv: m.lv, info, until: clock + (info.cant ? 6 : ASK) });
+  }
+  function dropFrom(id) {
+    for (const [k, o] of open) if (o.from === id) open.delete(k);
+    asks = asks.filter(q => q.from !== id);
+  }
+  function answer(yes) {
+    if (joined) {
+      if (yes) return;
+      send('no', joined.id);
+      joined = null;
+      return;
+    }
+    const q = asks[0];
+    if (!q || (yes && q.info.cant)) return;
+    asks.shift();
+    if (!q.info.cant) send(yes ? 'yes' : 'no', q.id);
+    if (!yes) return;
+    joined = q;
+    q.until = clock + ASK + NO_START;
+    for (const o of asks) if (!o.info.cant) send('no', o.id);
+    asks = [];
+  }
+  // Y and N as this keyboard prints them (on a Slovene one, Y is where Z is on an American one).
+  // If the game itself uses one of them, 8 and 9 take their place.
+  function answerKeys() {
+    const at = (l) => ['Key' + l, 'KeyZ', 'KeyY'].find(c => G.Input.keyName(c) === l) || 'Key' + l;
+    const y = at('Y'), n = at('N');
+    return G.Binds.usesOf(y).length || G.Binds.usesOf(n).length ? ['Digit8', 'Digit9', '8', '9'] : [y, n, 'Y', 'N'];
+  }
+
+  function onRace(m, p) {
+    if (typeof m.race !== 'string' || !/^[a-z0-9]{4,12}$/.test(m.race)) return;
+    const id = m.race, a = m.a;
+    if (a === 'inv') return onInvite(m, p);
+    if (a === 'yes' || a === 'no') {
+      if (!own || own.id !== id) return;
+      own.yes.delete(p.id); own.no.delete(p.id);
+      if (a === 'no') own.no.add(p.id);
+      else if (own.yes.size < MAX_RACERS - 1) own.yes.add(p.id);
+      return;
+    }
+    if (a === 'off' || a === 'go') {
+      const o = open.get(id);
+      if (!o || o.from !== p.id) return;
+      if (a === 'go' && !Array.isArray(m.with)) return;
+      open.delete(id);
+      asks = asks.filter(q => q.id !== id);
+      if (!joined || joined.id !== id) return;
+      const j = joined;
+      joined = null;
+      if (a === 'off') { N().say('the race was called off', K.textDim); return; }
+      const here = N().players, ids = [...new Set(m.with.slice(0, MAX_RACERS))].filter(i => i === N().id || here.some(q => q.id === i));
+      if (!ids.includes(N().id)) { N().say('the race started without you', K.warn); return; }
+      if (!ids.includes(p.id)) ids.unshift(p.id);
+      toStart = { id, lv: j.lv, info: j.info, ids: ids.slice(0, MAX_RACERS) };
+      return;
+    }
+    if (!race || race.over || race.id !== id) return;
+    const q = race.racers.get(p.id);
+    if (!q || q === race.me || q.state !== 'run') return;     // (the first ending counts)
+    const max = race.info.tower ? MAX_CELLS : race.info.level.rooms.length - 1;
+    const v = Number.isInteger(m.v) && m.v >= 0 && m.v <= max ? m.v : null;
+    if (a === 'at' && v != null) q.v = Math.max(q.v, v);
+    else if (a === 'out') q.state = 'out';
+    else if (a === 'end') {
+      if (typeof m.time !== 'number' || !(m.time > 0 && m.time <= MAX_TIME) || (race.info.tower && v == null)) return;
+      if (race.info.tower) q.v = v;
+      Object.assign(q, { state: 'end', time: m.time, assisted: !!m.assisted });
+    }
+  }
+  function onEvent(m, p) {
+    if (!m || typeof m !== 'object' || !p) return;
+    if (m.k === 'race') onRace(m, p);
+    else if (m.k === 'emote' && Number.isInteger(m.n) && m.n >= 1 && m.n <= EMOTES.length) {
+      const e = emotes.get(p.id);
+      if (!e || clock - e.at >= EMOTE_IN) showEmote(p.id, m.n);
+    }
+  }
+
+  // ---------- the race ----------
+  function begin(id, lv, info, ids) {
+    const me = { id: N().id, name: N().conf().name || 'you', color: N().myColor(), state: 'run', v: 0, time: 0, assisted: false };
+    const racers = new Map([[me.id, me]]);
+    for (const p of others()) if (ids.includes(p.id)) racers.set(p.id, { id: p.id, name: p.name, color: p.color, state: 'run', v: 0, time: 0, assisted: false });
+    if (racers.size < 2) { N().say('nobody is left to race with', K.textDim); return; }
+    race = { id, lv, info, racers, me, run: null, extra: 0, sent: clock, sentV: 0, first: null, over: false, winner: null };
+    joined = null; asks = [];
+    if (G.UI.modalOpen) G.UI.closeModal();
+    if (G.Input.capturing) G.Input.cancelCapture();
+    starting = true;
+    try {
+      if (info.tower) G.Climb.start({ kind: 'race', seed: info.seed, hold: 3, onOver: towerOver(race) });
+      else G.Game.setScene('play', { level: info.level, key: lv, netKey: lv, startRoom: 0, mode: levelMode(info) });
+    } finally { starting = false; }
+    if (!race.run) giveUp();
+  }
+  const levelMode = (info) => ({
+    race: true, noProgress: info.locked, after: 'raceend', leaveLabel: 'Give up the race',
+    start(s) { s.hold = 3; },
+    leave(s) { G.Game.setScene('select', { mode: 'play', at: s.key }); },   // (the plugin's stop told the others)
+  });
+  const towerOver = (r) => (res) => {
+    if (r === race && r.me.state === 'run') {
+      r.me.v = G.clamp(Math.floor(+(res && res.cells) || 0), 0, MAX_CELLS);
+      finish(+(res && res.time) || 0, r.run.assisted);
+    }
+    results = r;   // (on the next step: this may come from the middle of a scene change)
+  };
+  function showResults() {
+    const r = results;
+    results = null;
+    if (G.Game.scene !== 'play' || S().run !== r.run) return;   // (you went somewhere else)
+    G.Play.quit();
+    G.Game.setScene('raceend', { race: r });
+  }
+  function finish(time, assisted) {
+    const me = race.me;
+    Object.assign(me, { state: 'end', time: G.clamp(time + race.extra, 0.001, MAX_TIME), assisted: !!assisted });
+    tell();
+  }
+  function tell() {
+    const me = race.me;
+    race.sent = clock; race.sentV = me.v;
+    send(me.state === 'end' ? 'end' : 'at', race.id, me.state === 'end' ? { v: me.v, time: me.time, assisted: me.assisted } : { v: me.v });
+  }
+  function giveUp() {
+    if (!race) return;
+    if (!race.over && race.me.state === 'run') send('out', race.id, { v: race.me.v });
+    race.me.state = 'out';
+    race = null;
+  }
+  const mine = (s) => !!race && race.run === s.run && race.me.state === 'run' && !race.over;
+
+  // sorted: finished runs (with assists after the others), who is still running, who is out
+  function order(r) {
+    const tower = r.info.tower, rank = (q) => (q.state === 'end' ? (q.assisted ? 1 : 0) : q.state === 'run' ? 2 : 3);
+    return [...r.racers.values()].sort((a, b) => rank(a) - rank(b)
+      || (tower || a.state !== 'end' ? b.v - a.v : 0) || a.time - b.time || a.id - b.id);
+  }
+  function checkRace(dt) {
+    const s = S(), me = race.me, list = [...race.racers.values()];
+    // a pause doesn't stop the race's clock
+    if (me.state === 'run' && G.Game.scene !== 'play' && !(s.hold > 0)) race.extra += dt;
+    if (N().status === 'on' || !N().inGame) {   // (while reconnecting nobody is known)
+      const now = N().inGame ? N().players : [];
+      for (const q of list) if (q !== me && q.state === 'run' && !now.some(p => p.id === q.id)) q.state = 'out';
+    }
+    if (race.first == null && list.some(q => q.state === 'end')) race.first = clock;
+    if (race.first != null && clock - race.first > LAST) for (const q of list) if (q.state === 'run') q.state = 'out';
+    if (list.some(q => q.state === 'run')) {
+      const wait = me.state === 'run' && me.v !== race.sentV ? (race.info.tower ? 1 : 0) : AGAIN;
+      if (clock - race.sent >= wait) tell();
+      return;
+    }
+    race.over = true;
+    const top = order(race)[0];
+    race.winner = top && top.state === 'end' && !top.assisted ? top : null;
+    if (me.state === 'end' && !me.assisted) add(race.winner === me ? ['races', 'wins'] : ['races']);
+    if (G.Game.scene !== 'raceend') N().say(race.winner ? (race.winner === me ? 'you' : race.winner.name) + ' won the race' : 'the race is over', K.good, 8);
+  }
+
+  // every run passes here (js/game.js: plugins); only the race's own is looked at
+  G.Play.plugins.push({
+    start(s) { if (starting && race) race.run = s.run; },
+    room(s, i, fresh) {
+      if (mine(s) && fresh && !race.info.tower) race.me.v = Math.max(race.me.v, i);
+    },
+    update(s) {
+      const c = s.mode && s.mode.cells;   // (js/climb.js counts them)
+      if (mine(s) && race.info.tower && Number.isInteger(c) && c > race.me.v) race.me.v = Math.min(MAX_CELLS, c);
+    },
+    done(s, res) { if (mine(s) && !race.info.tower) finish(res.time, res.assisted); },
+    // (leaving a tower counts as falling: js/climb.js has told the height by now)
+    stop(s) { if (mine(s)) giveUp(); },
+    over(s, r, a) { drawOwnEmote(s, a); },
+    screen(s) { if (race && race.run === s.run) drawRace(s); },
+  });
+
+  // ---------- every step, in every scene ----------
+  function update(dt) {
+    // (a hidden tab doesn't step: the time it missed counts for invitations)
+    const now = performance.now() / 1000, gap = real == null ? 0 : now - real;
+    real = now;
+    clock += gap > 1 ? gap : dt;
+    if (results) showResults();
+    if (!N().inGame) {
+      own = null; joined = null; toStart = null; asks = []; hinted = false; onFor = 0;
+      open.clear(); lastAsk.clear(); emotes.clear();
+      if (race && !race.over) checkRace(dt);
+      return;
+    }
+    for (const [id, e] of emotes) if (id && clock - e.at > EMOTE_TIME) emotes.delete(id);
+    const here = N().players, isHere = (id) => N().status !== 'on' || here.some(p => p.id === id);
+    for (const [id, o] of open) if (clock > o.until || !isHere(o.from)) open.delete(id);
+    asks = asks.filter(q => clock < q.until && isHere(q.from));
+    if (joined && (clock > joined.until || !isHere(joined.from))) { joined = null; N().say('the race did not start', K.textDim); }
+    keys();
+    if (own) checkOwn();
+    if (toStart) { const t = toStart; toStart = null; begin(t.id, t.lv, t.info, t.ids); }
+    if (race && !race.over) checkRace(dt);
+    if (!hinted && G.Game.scene === 'play' && N().connected && here.length) {
+      onFor += dt;
+      if (onFor > 2) { hinted = true; N().say('emotes, keys 1-6:  ' + EMOTES.map(e => e[0]).join('  '), K.textDim, 8); }
+    }
+  }
+  function keys() {
+    if (!N().connected || G.UI.modalOpen || G.UI.asking()) return;
+    const inp = G.Input.state, asked = asks.length || joined;
+    const [y, n] = asked ? answerKeys() : [];
+    for (const ev of inp.events.slice()) {
+      if (ev.repeat || ev.ctrl || ev.alt) continue;
+      if (asked && (ev.code === y || ev.code === n)) {
+        inp.events.splice(inp.events.indexOf(ev), 1);   // (the editor must not type it too)
+        answer(ev.code === y);
+        break;
+      }
+      const e = G.Game.scene === 'play' && G.Play.state.live ? emoteKey(ev.code) : 0;
+      if (e) sendEmote(e);
+    }
+  }
+
+  // ---------- drawing ----------
+  // the invitation, over whatever is on the screen
+  function draw() {
+    const q = joined || asks[0];
+    if (!q) return;
+    const r = R(), [, , y, n] = answerKeys(), left = Math.max(1, Math.ceil(q.until - clock));
+    const top = q.name.slice(0, 12) + (q === joined ? "'s race on " : ' starts a race on ') + q.info.name;
+    const low = q === joined ? "you're in, it starts soon   " + n + ' step out'
+      : q.info.cant ? q.info.cant + '   ' + n + ' close'
+        : y + ' join   ' + n + ' not now   ' + left + 's' + (q.info.locked ? '   (locked: unlocks nothing)' : '');
+    r.box(0, 1, COLS, 4, K.accent);
+    r.textCenter(2, top.slice(0, 52), K.text);
+    r.textCenter(3, low.slice(0, 52), q.info.cant ? K.textDim : K.accent);
+  }
+  function result(r, q) {
+    if (q.state === 'out') return 'out';
+    if (r.info.tower) return q.v + ' up' + (q.state === 'run' ? '..' : '');
+    return q.state === 'end' ? G.fmtTime(q.time) : 'room ' + (q.v + 1) + '/' + r.info.level.rooms.length;
+  }
+  const colorOf = (q) => G.visibleColor(q.color);
+  function drawRace(s) {
+    const r = R(), all = order(race), list = all.slice(0, 5);
+    if (!list.includes(race.me)) list[4] = race.me;
+    const rows = list.map(q => [(q === race.me ? 'you' : q.name.slice(0, 10)), result(race, q) + (q.assisted ? ' (assist)' : ''), q]);
+    const w = Math.max(...rows.map(q => q[0].length + q[1].length)) + 4;
+    const row = CFG.VIEW_TOP + (G.Settings.counter && G.Settings.counterAt === 'tr' ? 1 : 0);
+    r.fillCells(COLS - w, row, w, rows.length, G.bgA(0.88));
+    rows.forEach(([name, text, q], i) => {
+      r.text(COLS - w + 1, row + i, name, q.state === 'out' ? K.textDim : colorOf(q));
+      r.textRight(COLS - 1, row + i, text, q.state === 'end' ? K.good : K.textDim);
+    });
+    if (race.me.state !== 'run') return;
+    const n = s.hold > 0 ? String(Math.ceil(s.hold)) : s.run.time < 0.6 ? 'go' : '';
+    if (!n) return;
+    r.setView(0, 0, 0, 0);
+    r.label(CFG.VIEW_COLS * C / 2, 8 * C, [[n, K.accent]], s.hold > 0 ? 1 : 1 - s.run.time / 0.6, 4);
+  }
+
+  // ---------- the screen that starts one ----------
+  let msg = '';
+  function raceMsg(text) { msg = text; if (G.Game.scene !== 'race') N().say(text, K.textDim); }
+  G.Game.register('race', {
+    enter() {
+      msg = '';
+      this.back = S().live && S().room ? 'pause' : 'title';
+      const at = here(), go = (lv) => { msg = invite(lv); };
+      const items = [];
+      if (at) items.push({ label: at.info.name.slice(0, 40), action: () => go(at.lv) });
+      if (!about('t:x').cant) items.push({ label: 'A random tower', action: () => go('t:r' + Math.floor(Math.random() * 1e9).toString(36)) });
+      items.push({ label: 'Back', action: () => G.Game.setScene(this.back) });
+      this.menu = new G.Menu(items);
+      this.at = at;
+    },
+    leave() { callOff(); },     // (at the start there is nothing left to call off)
+    update() {
+      const inp = G.Input.state;
+      if (own) {
+        if (inp.hit.back) { callOff(); msg = 'called off'; } else if (inp.hit.confirm) own.now = true;
+        return;
+      }
+      if (inp.hit.back) { G.Game.setScene(this.back); return; }
+      this.menu.update();
+    },
+    draw() {
+      const r = R();
+      r.titleCenter(5, 'RACE THE OTHERS');
+      if (!own) {
+        this.menu.draw(8, 30);
+        r.textCenter(13, this.at && this.at.info.level ? 'the level: from its first room, fastest run wins' : '', K.textDim);
+        r.textCenter(14, 'the tower: one life each, highest wins', K.textDim);
+        r.textCenter(16, 'the others get 12 seconds to join', K.textDim);
+        r.textCenter(18, msg, K.warn);
+        return;
+      }
+      r.textCenter(7, 'on ' + own.info.name.slice(0, 48), K.text);
+      others().slice(0, 9).forEach((p, i) => {
+        const yes = own.yes.has(p.id), no = own.no.has(p.id);
+        r.text(16, 9 + i, p.name.slice(0, 12), colorOf(p));
+        r.text(31, 9 + i, yes ? 'joined' : no ? 'not now' : '...', yes ? K.good : K.textDim);
+      });
+      r.textCenter(19, 'waiting for answers  ' + Math.max(0, Math.ceil(own.until - clock)) + 's', K.textDim);
+      r.textCenter(21, (own.yes.size ? 'Enter start now   ' : '') + 'Esc call it off', K.accent);
+    },
+  });
+
+  // ---------- the results ----------
+  G.Game.register('raceend', {
+    enter(res) { this.race = res.race || race; this.res = res; this.t = 0; },
+    update() {
+      this.t += CFG.DT;
+      const inp = G.Input.state;
+      if (this.race && !(this.t > 0.4 && (inp.hit.confirm || inp.hit.back))) return;
+      G.Game.setScene('select', { mode: 'play', at: this.race && !this.race.info.tower ? this.race.lv : null });
+    },
+    draw() {
+      const r = R(), q = this.race;
+      if (!q) return;
+      r.box(5, 0, COLS - 10, 23);
+      r.titleCenter(1, q.over ? 'RACE RESULTS' : 'RACE');
+      r.textCenter(2, q.info.name.slice(0, 42), K.textDim);
+      const list = order(q);
+      let place = 0;
+      list.forEach((p, i) => {
+        const y = 4 + i, wins = q.winner === p, x = 8;
+        const no = p.state === 'end' && !p.assisted ? ++place + '.' : ' -';
+        r.text(x, y, no.padStart(3), K.textDim);
+        r.text(x + 4, y, p.name.slice(0, 12) + (p === q.me ? ' (you)' : ''), p.state === 'out' ? K.textDim : colorOf(p));
+        r.textRight(COLS - 7, y, result(q, p) + (p.assisted ? ' (assist)' : ''), wins ? K.good : p.state === 'end' ? K.text : K.textDim);
+      });
+      const wait = list.filter(p => p.state === 'run').map(p => p.name.slice(0, 12));
+      const line = q.over ? (q.winner ? (q.winner === q.me ? 'You won!' : q.winner.name.slice(0, 12) + ' won!') : 'Nobody won this time.')
+        : 'waiting for ' + (wait.length > 2 ? wait.length + ' players' : wait.join(' and ')) + '...';
+      if (list.length < 15 && (this.res.newBest || q.extra >= 1)) {
+        r.textCenter(19, [this.res.newBest ? 'new best time!' : '', q.extra >= 1 ? 'with ' + G.fmtTime(q.extra) + ' paused' : ''].filter(Boolean).join('   '), K.textDim);
+      }
+      r.textCenter(20, line, q.over ? K.good : K.textDim);
+      r.textCenter(21, 'Enter continue', K.textDim);
+    },
+  });
+
+  return { canStart, onEvent, drawEmote, summary, update, draw };
+})();

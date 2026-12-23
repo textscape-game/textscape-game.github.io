@@ -34,7 +34,9 @@ G.Render = (function () {
   }
 
   // One character in one color, cw x ch pixels (times scale: the editor's zoom).
+  let ink = null;   // while this is a color, everything is drawn in it (a daily challenge's twist)
   function glyph(chr, color, scale) {
+    if (ink) color = ink;
     const s = scale || 1;
     const key = chr + '\u0001' + color + (s === 1 ? '' : '\u0001' + s);
     let g = cache.get(key);
@@ -112,6 +114,11 @@ G.Render = (function () {
       glyphPx(str[i], G.mixColor(a, b, hi > lo ? (i - lo) / (hi - lo) : 0), (col + i) * cw, row * ch);
     }
   }
+  // the same as a caption on a box's border: on a solid background
+  function caption(row, str) {
+    fillCells(Math.floor((COLS - str.length) / 2), row, str.length, 1, K.bg);
+    titleCenter(row, str);
+  }
   function fillCells(col, row, w, h, color) {
     ctx.fillStyle = color || K.bg;
     ctx.fillRect(col * cw, row * ch, w * cw, h * ch);
@@ -134,6 +141,7 @@ G.Render = (function () {
     const n = G.GLYPH_NUDGE[chr];
     let px = vOx + (wx - vCamX) * ux(), py = vOy + (wy - vCamY) * uy();
     if (n) { px += n[0] * cw; py += n[1] * ch; }
+    if (py < -4 * ch || py > canvas.height + 4 * ch) return;   // (a tower's far parts)
     glyphPx(chr, color, px, py, alpha, sx, sy, kx);
   }
   const view = { cell, a: 1 };
@@ -185,11 +193,23 @@ G.Render = (function () {
     }
   }
 
-  function clipView() {
+  // (flip: upside down, a daily challenge's twist)
+  function clipView(flip) {
     ctx.save();
     ctx.beginPath();
     ctx.rect(0, VTOP * ch, canvas.width, CFG.VIEW_ROWS * ch);
     ctx.clip();
+    if (flip) { ctx.translate(0, (2 * VTOP + CFG.VIEW_ROWS) * ch); ctx.scale(1, -1); }
+  }
+  // Darkness over the play area but for a circle, r cells wide to each side, around world (wx, wy);
+  // a: how dark (1 = nothing is seen outside it). After setView, inside clipView.
+  function drawDark(wx, wy, r, a) {
+    if (!(a > 0)) return;
+    const [px, py] = toPx(wx, wy), R1 = Math.max(1, r * cw);
+    const g = ctx.createRadialGradient(px, py, R1 * 0.55, px, py, R1);
+    g.addColorStop(0, G.bgA(0)); g.addColorStop(1, G.bgA(Math.min(1, a)));
+    ctx.fillStyle = g;
+    ctx.fillRect(0, VTOP * ch, canvas.width, CFG.VIEW_ROWS * ch);
   }
 
   // Faint arrows drifting out of the room's exits.
@@ -197,7 +217,7 @@ G.Render = (function () {
     const EX = K.exit;
     const free = (wx, wy) => {
       const t = G.Level.tile(room, Math.floor(wx / C), Math.floor(wy / C));
-      return t !== '#' && t !== '%' && t !== 'D';
+      return !'#%D=AB'.includes(t);
     };
     const hid = room.def && room.def.secret;                       // a hidden way out gets no arrows
     for (const e of room.exits || []) {
@@ -237,6 +257,7 @@ G.Render = (function () {
     const m = look.mirror && o.facing < 0 ? -1 : 1;
     const put = (q) => {
       if (!q || typeof q.ch !== 'string' || !q.ch) return;
+      const qc = G.visibleColor(q.color || color);
       const s = (q.s || 1) * size;
       let dx = (q.x || 0) * m * (cw / C) * size * sx;
       const dy = (q.y || 0) * (ch / C) * size * sy;
@@ -249,15 +270,17 @@ G.Render = (function () {
         ctx.translate(Math.round(bx + dx), Math.round(by + dy));
         ctx.transform(1, 0, -k, 1, 0, 0);
         ctx.rotate(q.r * m * Math.PI / 180);
-        ctx.drawImage(glyph(q.ch, q.color || color), -w / 2, -h / 2, w, h);
+        ctx.drawImage(glyph(q.ch, qc), -w / 2, -h / 2, w, h);
         ctx.restore();
         return;
       }
       // glyphPx scales and slants around the cell's bottom middle: put the part's middle at (bx + dx, by + dy)
-      glyphPx(q.ch, q.color || color, bx + dx - cw / 2, by + dy + ch * s * sy / 2 - ch, o.alpha, s * sx, s * sy, k);
+      glyphPx(q.ch, qc, bx + dx - cw / 2, by + dy + ch * s * sy / 2 - ch, o.alpha, s * sx, s * sy, k);
     };
-    for (const q of look.parts || []) put(q);
-    if (look.draw) look.draw(put, o.t || 0);
+    try {
+      for (const q of look.parts || []) put(q);
+      if (look.draw) look.draw(put, o.t || 0);
+    } catch (e) { G.Cosmetics.report('look ' + look.id, e); }   // a broken one shows partly or not at all
   }
   // the same at a world position (the @'s bottom middle)
   function drawLook(look, wx, wy, color, o) {
@@ -277,23 +300,29 @@ G.Render = (function () {
     for (const q of list) {
       if (q.dead) continue;           // like your own @: the death burst shows instead
       const x = q.drawX(a), y = q.drawY(a);
-      const look = q.tired && G.tiredFlash(tick) ? K.playerTired : (q.look || q.color);
+      const look = G.visibleColor(q.tired && G.tiredFlash(tick) ? K.playerTired : (q.look || q.color));
       cell(x + 3 - C / 2, y + 7 - C, '@', look, al, q.sx || 1, q.sy || 1, q.lean || 0);
       const cos = q.cos && q.cos.s && G.Cosmetics.get(q.cos.a, 'look');
       if (cos) {
         const color = G.Cosmetics.lookColor(!!q.look && q.look === q.cos.s, q.color, q.cos.s);
         G.Render.drawLook(cos, x + 3, y + 7, color, { sx: q.sx, sy: q.sy, kx: q.lean, facing: q.facing, alpha: al, t: tick });   // (through G.Render: tests watch it)
       }
-      label(x + 3, y - 1.5 - C - (cos ? G.Cosmetics.top(cos) : 0), [[q.name.slice(0, 12), q.color]], al * 0.8125, 0.6);
+      const top = cos ? G.Cosmetics.top(cos) : 0;
+      label(x + 3, y - 1.5 - C - top, [[q.name.slice(0, 12), G.visibleColor(q.color)]], al * 0.8125, 0.6);
+      if (q.cos && q.cos.p && G.Cosmetics.drawPet) G.Cosmetics.drawPet(q, q.cos.p, x + 3, y + 7, { color: q.cos.s || q.color, facing: q.facing, alpha: al, t: tick });
+      if (G.Party) G.Party.drawEmote(q.id, x + 3, y - 1.5 - 1.8 * C - top, al);
     }
   }
 
-  // o: { room, camX, camY, ox, oy, player, world, fx, time, alpha, exits, others, hidePlayer }
+  // o: { room, camX, camY, ox, oy, player, world, fx, time, alpha, exits, others, hidePlayer,
+  //   flip: upside down, ink: everything in this color, under(a), over(a): draw more in the room
+  //   (with cell, label...), behind the players and in front of everything }
   const SIGN_SIZE = 0.85;   // a letter's size in a room's signs (lv.py checks their fit with it)
   function drawWorld(o) {
     const room = o.room;
     const a = o.alpha == null ? 1 : o.alpha;
-    clipView();
+    clipView(o.flip);
+    ink = o.ink || null;
     setView(o.camX, o.camY, o.ox, o.oy);
     drawBackground(room, o.time || 0);
     if (o.exits) drawExits(room, o.time || 0);
@@ -302,9 +331,9 @@ G.Render = (function () {
       const row = room.grid[cy];
       for (let cx = x0; cx <= x1; cx++) {
         const t = row[cx];
-        if (t === ' ' || t === '%') continue;
+        if (t === ' ' || t === '%' || t === 'A' || t === 'B') continue;   // (objects draw these)
         const look = tileLook(room.grid, room.w, room.h, cx, cy, t);
-        if (look) cell(cx * C, cy * C, look[0], look[1]);
+        if (look) cell(cx * C, cy * C, look[0], look[1], ink && look[1] === K.wallInner ? 0.3 : 1);
       }
     }
     view.a = a;
@@ -314,24 +343,29 @@ G.Render = (function () {
     if (signs && (G.Settings || G.DEFAULT_SETTINGS).showHints) {
       for (const [x, y, text] of signs) label((x + text.length * SIGN_SIZE / 2) * C, y * C, [[text, K.signText]], 0.95, SIGN_SIZE);
     }
+    if (o.under) o.under(a);
     if (o.others && o.others.length) drawOthers(o.others, a);
     const p = o.player;
     if (p && p.state !== 'dead' && !o.hidePlayer) {
       const px = p.drawX ? p.drawX(a) : p.x, py = p.drawY ? p.drawY(a) : p.y;
       const lean = p.drawLean ? p.drawLean(a) : 0;
-      cell(px + p.w / 2 - C / 2, py + p.h - C, '@', p.color(o.world), 1, p.sx, p.sy, lean);
+      cell(px + p.w / 2 - C / 2, py + p.h - C, '@', G.visibleColor(p.color(o.world)), 1, p.sx, p.sy, lean);
       // your cosmetic (Cosmetics > On your @): the secondary color, the primary once the dash is used up
       const St = G.Settings || G.DEFAULT_SETTINGS;
       const color = G.Cosmetics.lookColor(p.dashes <= 0, St.color, St.dashColor);
       G.Render.drawLook(G.Cosmetics.equipped('look'), px + p.w / 2, py + p.h, color, { sx: p.sx, sy: p.sy, kx: lean, facing: p.facing, t: o.time || 0 });
+      const pet = G.Cosmetics.drawPet && G.Cosmetics.equipped('pet');
+      if (pet) G.Cosmetics.drawPet(p, pet.id, px + p.w / 2, py + p.h, { color: St.dashColor, facing: p.facing, alpha: 1, t: o.time || 0 });
     }
     if (o.fx) {
       for (const q of o.fx.list) {
         const al = q.fade ? Math.max(0, q.life / q.max) : 1;
         const qx = q.px + (q.x - q.px) * a, qy = q.py + (q.y - q.py) * a;
-        cell(qx - C / 2, qy - C / 2, q.ch, q.color, q.trail ? al * 0.6 : al, q.sx, q.sy);
+        cell(qx - C / 2, qy - C / 2, q.ch, G.visibleColor(q.color), q.trail ? al * 0.6 : al, q.sx, q.sy);
       }
     }
+    if (o.over) o.over(a);
+    ink = null;
     ctx.restore();
   }
 
@@ -443,8 +477,8 @@ G.Render = (function () {
   }
 
   return {
-    init, resize, clear, glyphPx, glyphAt, text, textCenter, textRight, titleCenter, fillCells, box, label, lookPx, drawLook,
-    setView, cell, drawWorld, drawEditorGrid, editorCellPx, BLOCK_MAP_BELOW, clipView, drawWipe, debugRect,
+    init, resize, clear, glyphPx, glyphAt, text, textCenter, textRight, titleCenter, caption, fillCells, box, label, lookPx, drawLook,
+    setView, cell, drawWorld, drawEditorGrid, editorCellPx, BLOCK_MAP_BELOW, clipView, drawDark, drawWipe, debugRect,
     eventCell, eventPos, tileLook,
     get canvas() { return canvas; }, get ctx() { return ctx; },
     get cw() { return cw; }, get ch() { return ch; },
