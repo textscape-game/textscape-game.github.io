@@ -147,8 +147,6 @@ G.CFG = {
     editorHover: 'rgba(255,255,255,0.08)',
     editorOutside: '#06070a',   // around the room when the editor is zoomed out
     editorEdge: '#2c3342',      // the room's outline in the editor
-    // (Cosmetics > Theme puts other colors in place of the ones above: G.useTheme, below. So read them
-    // when drawing; a color copied when the page loads would stay the old one.)
     // The accents follow the character's two colors (Options: Primary / Secondary color), so these
     // are worked out from the settings each time they're read (G.theme, below).
     get accent() { return G.theme().accent; },          // the primary color: menus, boxes, titles
@@ -204,8 +202,6 @@ G.DEFAULT_SETTINGS = {
   trailFx: 'echo',    // ...and the dash trail, respawn effect and jump/landing dust (slots 'trail',
   spawnFx: 'plain',   // 'spawn', 'dust')
   dustFx: 'puff',
-  pet: 'none',        // ...the pet that follows you, and the colors of the whole screen (slots 'pet', 'theme')
-  theme: 'dark',
   ghost: 'best',      // Options > Ghost: a G.GHOSTS value (js/ghost.js)
   speed: 1,           // game speed assist: 0.5 .. 1
   infStamina: false,
@@ -217,7 +213,7 @@ G.DEFAULT_SETTINGS = {
   dashColor: G.CFG.COLORS.playerNoDash, // secondary: the @ once its dash is used up
 };
 G.FONTS = ['plain', 'block'];   // Options > Font
-G.GHOSTS = { best: 'your best', friend: "a friend's", off: 'off' };   // Options > Ghost, and the names there
+G.GHOSTS = { best: 'on', off: 'off' };   // Options > Ghost, and the names there
 // Options > Counter position: where the dash / grab-jump counter shows, and its name there
 G.COUNTER_SPOTS = { tl: 'top left', tr: 'top right', bl: 'bottom left', br: 'bottom right', above: 'above you' };
 
@@ -291,56 +287,30 @@ G.hexColor = (s) => {
   };
   // The color with just enough white mixed in to be readable as text on the background (contrast
   // 4.5 : 1, the usual rule for text). Most colors come back unchanged; very dark ones (navy,
-  // black) get lighter, so a dark character color can't make the menus unreadable. On a light
-  // background (a theme like paper) it is the other way round: black is mixed in.
+  // black) get lighter, so a dark character color can't make the menus unreadable.
   G.readableColor = (c) => {
-    const back = G.luminance(G.CFG.COLORS.bg) + 0.05, light = lightBg();
-    const ok = (l) => (light ? back / (l + 0.05) : (l + 0.05) / back) >= 4.5;
+    const back = G.luminance(G.CFG.COLORS.bg) + 0.05, ok = (l) => (l + 0.05) / back >= 4.5;
     if (ok(G.luminance(c))) return c;
-    const to = light ? '#000000' : '#ffffff';
     let lo = 0, hi = 1;
     for (let i = 0; i < 12; i++) {
       const mid = (lo + hi) / 2;
-      if (ok(G.luminance(G.mixColor(c, to, mid)))) hi = mid; else lo = mid;
+      if (ok(G.luminance(G.mixColor(c, '#ffffff', mid)))) hi = mid; else lo = mid;
     }
-    return G.mixColor(c, to, hi);
-  };
-  const lightBg = () => G.luminance(G.CFG.COLORS.bg) > 0.3;
-  // An @'s color as drawn: exactly as chosen on a dark background, darker on a light one if it
-  // couldn't be seen there. (Kept: it's asked for on every frame.)
-  let seenBg = null, seen = {};
-  G.visibleColor = (c) => {
-    const bg = G.CFG.COLORS.bg;
-    if (bg !== seenBg) { seenBg = bg; seen = {}; }
-    return seen[c] || (seen[c] = lightBg() && G.hexColor(c) ? G.readableColor(G.hexColor(c)) : c);
+    return G.mixColor(c, '#ffffff', hi);
   };
   // the background color, see-through: bgA(0.8) -> 'rgba(11,13,18,0.80)'
   G.bgA = (a) => 'rgba(' + rgb(G.CFG.COLORS.bg).join(',') + ',' + a.toFixed(2) + ')';
 
-  // ---------- themes (Cosmetics > Theme) ----------
-  // G.useTheme({ bg: '#...', wall: '#...', ... }): these colors take the place of the ones in
-  // CFG.COLORS (names it doesn't have are ignored; what it leaves out is as usual). It may also have
-  // accent and accent2, for the menus and crystals instead of the character's colors. null: as usual.
-  const base = {};
-  for (const [k, d] of Object.entries(Object.getOwnPropertyDescriptors(G.CFG.COLORS))) if (!d.get) base[k] = d.value;
-  let own = { accent: null, accent2: null };
-  G.useTheme = (colors) => {
-    const c = colors && typeof colors === 'object' ? colors : {}, K = G.CFG.COLORS;
-    for (const k in base) K[k] = typeof c[k] === 'string' ? c[k] : base[k];
-    own = { accent: G.hexColor(c.accent), accent2: G.hexColor(c.accent2) };
-    key = null;
-    if (typeof document !== 'undefined') document.documentElement.style.setProperty('--bg', K.bg);   // (the page around the canvas)
-  };
   // G.theme(): {accent, accent2, wipe, paletteSel, crystalOff}, worked out again only when the
   // colors change (the same object until then)
   let key = null, out = null;
   G.theme = function () {
     const S = G.Settings || G.DEFAULT_SETTINGS;
-    if (S.color + ' ' + S.dashColor === key) return out;   // (useTheme forgets the key)
+    if (S.color + ' ' + S.dashColor === key) return out;
     key = S.color + ' ' + S.dashColor;
     const K = G.CFG.COLORS;
-    const a = own.accent || G.readableColor(G.hexColor(S.color) || K.player);
-    const b = own.accent2 || G.readableColor(G.hexColor(S.dashColor) || K.playerNoDash);
+    const a = G.readableColor(G.hexColor(S.color) || K.player);
+    const b = G.readableColor(G.hexColor(S.dashColor) || K.playerNoDash);
     out = {
       accent: a,
       accent2: b,

@@ -405,9 +405,9 @@ G.Play = (function () {
     }
     if (v.dark) {
       const p = S.player, slide = S.trans && S.trans.type === 'slide';
-      R.clipView(v.flip);
+      R.clipView();
       R.setView(slide ? S.camX : camX, slide ? S.camY : camY, ox, oy);
-      R.drawDark(p.drawX(a) + p.w / 2, p.drawY(a) + p.h / 2, v.dark.r, v.dark.a);
+      R.drawDark(p.drawX(a) + p.w / 2, p.drawY(a) + p.h / 2, v.dark.r, v.dark.a, v.flip);
       R.ctx.restore();
     }
     if (G.Settings.counter && G.Settings.counterAt === 'above' && !S.trans) drawCounterAbove(camX, camY, ox, oy, a, v.flip);
@@ -588,7 +588,6 @@ G.Game = (function () {
 
   function boot() {
     G.loadSettings();
-    if (G.Cosmetics.applyTheme) G.Cosmetics.applyTheme();
     G.Cosmetics.check();   // achievements earned by progress from before (or a new achievement)
     G.Binds.load();
     G.Render.init(document.getElementById('screen'));

@@ -8,7 +8,6 @@
 G.Seasons = (function () {
   const NAMES = ['winter', 'halloween', 'newyear', 'birthday'];
   const COLS = G.CFG.VIEW_COLS;
-  const vis = (c) => G.visibleColor(c);   // (darker on a light theme)
 
   (function testDate() {
     const s = G.devParam('date');
@@ -115,7 +114,7 @@ G.Seasons = (function () {
     }
   }
   function snow(R, t) {
-    const c = vis('#dfeaff');
+    const c = '#dfeaff';
     fall(R, t, 70, 1.3, 1.2, (i, x, y) => put(R, i % 4 ? '.' : '*', c, x, y, 0.4 + 0.4 * G.hash2(i, 83), i % 4 ? 1 : 0.7));
     // some has settled: on the scene's box and at the bottom
     for (let x = 0; x < COLS; x++) {
@@ -128,7 +127,7 @@ G.Seasons = (function () {
   // [row, speed, start]: where each bat flies
   const FLIGHTS = [[4.1, 3.1, 0], [20, 2.4, 30], [10, 3.6, 55], [0.2, 2.1, 80]];
   function bats(R, t) {
-    const c = vis('#a58be0');
+    const c = '#a58be0';
     FLIGHTS.forEach(([row, v, start], i) => {
       const way = i % 2 ? -1 : 1, u = (t * v + start) % (COLS + 40);
       const x = way > 0 ? u - 4 : COLS + 4 - u, y = row + Math.sin(t * 1.4 + i * 2) * 0.35;
@@ -137,8 +136,8 @@ G.Seasons = (function () {
       put(R, 'o', c, x, y, 0.85, 0.7);
       put(R, up ? '/' : '\\', c, x + 0.8, y - (up ? 0.12 : 0), 0.85, 0.8);
     });
-    const o = vis('#ff9a3d'), glow = vis(G.mixColor('#ffb84a', '#fff0a0', 0.5 + 0.5 * Math.sin(t * 2.2)));
-    R.text(4, 17, '_ _', o); R.text(5, 17, ',', vis('#6fc05a'));
+    const o = '#ff9a3d', glow = G.mixColor('#ffb84a', '#fff0a0', 0.5 + 0.5 * Math.sin(t * 2.2));
+    R.text(4, 17, '_ _', o); R.text(5, 17, ',', '#6fc05a');
     R.text(3, 18, '(', o); R.text(4, 18, '^w^', glow); R.text(7, 18, ')', o);
   }
   // one firework after another: [column, row] of each
@@ -150,7 +149,7 @@ G.Seasons = (function () {
     for (let j = Math.max(0, k - 1); j <= k; j++) {
       const u = (t - j * EVERY) / LAST;
       if (u >= 1) continue;
-      const [cx, cy] = SKY[j % SKY.length], c = vis(SPARKS[j % SPARKS.length]);
+      const [cx, cy] = SKY[j % SKY.length], c = SPARKS[j % SPARKS.length];
       if (u < 0.2) { put(R, '|', c, cx, cy + (0.2 - u) * 10, 0.6, 0.7); continue; }
       const w = (u - 0.2) / 0.8, r = 5 * (1 - Math.pow(1 - w, 3));   // quick at first, then hanging in the air
       const ch = w < 0.35 ? '*' : w < 0.7 ? '+' : '.';
@@ -162,10 +161,10 @@ G.Seasons = (function () {
   }
   function birthday(R, t) {
     for (let i = 0; i < 3; i++) {
-      R.glyphPx('|', vis('#ffffff'), (4 + i * 2) * R.cw, 17.1 * R.ch, 1, 0.7, 0.5);
-      R.glyphPx("'", vis('#ffc83d'), (4 + i * 2) * R.cw + Math.sin(t * 3 + i) * 0.08 * R.cw, 16.85 * R.ch, 0.75 + 0.25 * Math.sin(t * 5 + i * 2), 0.8, 0.8);
+      R.glyphPx('|', '#ffffff', (4 + i * 2) * R.cw, 17.1 * R.ch, 1, 0.7, 0.5);
+      R.glyphPx("'", '#ffc83d', (4 + i * 2) * R.cw + Math.sin(t * 3 + i) * 0.08 * R.cw, 16.85 * R.ch, 0.75 + 0.25 * Math.sin(t * 5 + i * 2), 0.8, 0.8);
     }
-    R.text(3, 18, '[', vis('#e0a070')); R.text(4, 18, '~~~~~', vis('#ff9ec4')); R.text(9, 18, ']', vis('#e0a070'));
+    R.text(3, 18, '[', '#e0a070'); R.text(4, 18, '~~~~~', '#ff9ec4'); R.text(9, 18, ']', '#e0a070');
     R.text(25, 18, 'happy birthday, Textscape!', G.CFG.COLORS.accent);
   }
 
@@ -174,28 +173,30 @@ G.Seasons = (function () {
     // an answer, typed out
     hello(R, t, left) {
       const s = 'hello, you. nice typing.';
-      R.text(26, 18, '@', vis(G.Settings.color), left);
+      R.text(26, 18, '@', G.Settings.color, left);
       R.text(28, 18, s.slice(0, Math.max(0, Math.floor((t - 0.4) * 14))), G.CFG.COLORS.text, left);
     },
     // an @ bouncing on the scene's box, higher and higher
     boing(R, t, left) {
       const u = (t / 0.62) % 1, n = Math.floor(t / 0.62), top = Math.min(3.6, 0.7 + n * 0.35);
       const up = 4 * u * (1 - u), flat = Math.max(0, 1 - up * 6);
-      R.glyphPx('@', vis(n % 2 ? G.Settings.dashColor : G.Settings.color), 51 * R.cw, (4 - up * top) * R.ch, left, 1 + flat * 0.35, 1 - flat * 0.3);
+      R.glyphPx('@', n % 2 ? G.Settings.dashColor : G.Settings.color, 51 * R.cw, (4 - up * top) * R.ch, left, 1 + flat * 0.35, 1 - flat * 0.3);
     },
     // it rains letters
     rain(R, t, left) {
-      const c = vis('#8fd8ff');
+      const c = '#8fd8ff';
       fall(R, t + 20, 90, 7, 0, (i, x, y) => put(R, 'textscape'[i % 9], c, Math.round(x), y, 0.75 * left * Math.min(1, t), 0.8));
     },
-    // every pet, on parade along the bottom
+    // an @ for every hat, on parade along the bottom
     parade(R, t) {
-      const list = G.Cosmetics.list('pet').filter(p => p.parts || p.draw), S = 0.75;
-      list.forEach((p, i) => {
-        const x = t * 6.6 - 3 - i * 5.5;
+      const list = G.Cosmetics.list('look').filter(l => l.parts ? l.parts.length : l.draw), S = 0.6, GAP = 3.4;   // (small: the line above is text)
+      const speed = (COLS + 6 + list.length * GAP) / CODES.parade;
+      list.forEach((l, i) => {
+        const x = t * speed - 3 - i * GAP, c = i % 2 ? G.Settings.dashColor : G.Settings.color;
         if (x < -3 || x > COLS + 3) return;
-        const up = ((p.up || 0) * 0.35 + 0.35 * Math.abs(Math.sin(t * 5 + i))) * S;   // (low: the line above is text)
-        R.lookPx(G.Cosmetics.asLook(p, 1), x * R.cw, 23 * R.ch - up * R.ch / G.CFG.CELL, vis(G.Settings.dashColor), { size: S, t });
+        const k = Math.sin(t * 7 + i) * 0.12;   // (marching)
+        R.glyphPx('@', c, x * R.cw - R.cw / 2, 22 * R.ch, 1, S, S, k);
+        R.lookPx(l, x * R.cw, 23 * R.ch, i % 2 ? G.Settings.color : G.Settings.dashColor, { size: S, kx: k, t });
       });
     },
   };

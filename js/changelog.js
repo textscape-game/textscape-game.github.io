@@ -12,6 +12,21 @@
 // Letters like c with a caron show as plain c (the game draws ASCII only).
 G.CHANGELOG = [
   {
+    version: '1.11.1',
+    date: '2026-12-23',
+    title: '',
+    changes: [
+      'race invites: pause in a level and choose Invite to a race, everyone in your game gets a notification',
+      'races can have up to 16 players, the first one through the level wins',
+      'you can race on levels you made yourself too, the others get the level when they join',
+      'lights out, flashbulb and upside down dailies run a lot faster now',
+      'removed pets and themes, you get back the * you spent on them',
+      'added 15 new cosmetics: hats, death effects, dash trails, respawn effects and dust',
+      'fixed the wizard and santa hats turning upside down when you face left',
+      'removed copying and pasting ghosts, the ghost of your own best run is still there',
+    ],
+  },
+  {
     version: '1.11',
     date: '2026-12-23',
     title: '',

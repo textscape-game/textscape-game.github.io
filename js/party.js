@@ -4,22 +4,27 @@
 // twice, or be made up by a changed copy of the game, so each one is checked, and a second one like
 // it changes nothing.
 //
-// A race, message by message ({ k: 'race', a, race: its id, ... }):
-//   inv { lv }         an invitation: a level of the game (b: x: u:) or a tower (t:<seed>)
-//   yes, no            the answers (no after yes: stepped out again)
+// A race: someone in a level invites everyone (pause > Invite to a race), whoever says yes is in, up to
+// 16 players. In a level the first one through wins, in a tower the highest. Message by message ({ k: 'race', a, race: its id, ... }):
+//   inv { lv, ln }     an invitation: a level of the game (b: x: u:), a tower (t:<seed>) or a level
+//                      somebody made (h:<hash>; ln: its name). Whoever joins and doesn't have that one
+//                      gets it from the inviter first (G.Net.askFor), and only then says yes
+//   yes, no            the answers (no after yes: stepped out again); everyone counts who is in
 //   off                called off before the start
 //   go { with: [ids] } from whoever invited: these players start now
 //   at { v }           a racer is in room v / has climbed v cells (sent again now and then)
 //   end { v, time, assisted }   finished, or the tower is over; out { v }: gave up
-// No clocks are compared: everyone's own run time counts, so lag gives nobody an advantage.
+// No clocks are compared: everyone's own time since the start counts (pauses too), so lag gives nobody
+// an advantage. The winner is settled a moment after the first finish, for finishes still on their way.
 G.Party = (function () {
   const CFG = G.CFG, C = CFG.CELL, K = CFG.COLORS, COLS = CFG.VIEW_COLS;
   const EMOTES = [[':)', 'good'], [':(', 'playerNoDash'], ['<3', 'error'], ['gg', 'warn'], ['?!', 'text'], ['zzz', 'textDim']];
   const EMOTE_TIME = 2, EMOTE_IN = 1;
   const EMOTE_OUT = 1.2;       // a bit slower than what is accepted, so uneven delays drop nothing
-  const ASK = 12;              // seconds an invitation stays open
+  const ASK = 20;              // seconds an invitation stays open
   const GRACE = 1.5;           // whoever invited waits this much longer, for answers on their way
   const NO_START = 15;         // joined, and the start never came
+  const SETTLE = 1.5;          // after the first finish, before its winner is final
   const LAST = 300;            // seconds the others get after the first finish
   const AGAIN = 5;             // our own place in the race is sent again this often (messages get lost)
   const MAX_RACERS = 16, MAX_TIME = 36000, MAX_CELLS = 100000;
@@ -36,7 +41,7 @@ G.Party = (function () {
   let race = null;             // the race I'm in, until it's over (its results stay in the screen)
   let results = null;          // a tower race that just ended: its results are shown on the next step
   let starting = false;        // the run that begins right now is the race's
-  const open = new Map();      // every invitation still out: id -> { from, until } (one race at a time)
+  const open = new Map();      // every invitation still out: id -> { from, until, yes: Set } (one race at a time)
   const lastAsk = new Map();   // player -> when their last invitation came
   const emotes = new Map();    // player (0: me) -> { n, at }
   let hinted = false, onFor = 0;
@@ -96,9 +101,14 @@ G.Party = (function () {
   }
 
   // ---------- what a race is on ----------
-  // -> { tower, seed, level, name, locked, cant: why I can't join } or null (not something to race on)
-  function about(lv) {
+  // -> { tower, seed, level, key: what it's played under, name, locked, cant: why I can't join,
+  //   need: it has to be sent first } or null (not something to race on)
+  function about(lv, ln) {
     if (typeof lv !== 'string') return null;
+    if (/^h:[a-z0-9]{2,20}$/.test(lv)) {
+      const have = N().customLevel(lv);
+      return Object.assign({ name: madeName(ln), cant: '', need: !have }, have);
+    }
     if (/^t:[a-z0-9-]{1,20}$/.test(lv)) {
       return { tower: true, seed: lv.slice(2), name: 'a tower', cant: G.Climb && G.Climb.start ? '' : 'this version has no towers' };
     }
@@ -108,28 +118,31 @@ G.Party = (function () {
     if (G.Levels.isSecret(level) && !G.Levels.gauntletVisible()) return { name: 'a secret level', cant: "you haven't found it yet" };
     return { level, name: G.Levels.keyOf(level)[0] === 'u' ? level.name : G.Levels.title(level), locked: !G.Levels.allowed(level), cant: '' };
   }
-  // the level being played, if it's one to race on
+  const madeName = (s) => G.toAscii(String(s == null ? '' : s).slice(0, 80)).trim().slice(0, 28) || 'their level';
+  // what I can invite to from where I am: the level being played, or in a tower a new one (nobody knows it)
   function here() {
     const s = S();
-    const info = s.live && !s.fromEditor ? about(s.key) : null;
-    return info && info.level === s.level && !info.cant ? { lv: s.key, info } : null;
+    if (!s.live || s.fromEditor) return null;
+    if (/^h:/.test(s.netKey)) return { lv: s.netKey, info: { level: s.level, key: s.key, name: madeName(s.level.name.replace(/ \(shared\)$/, '')), cant: '' } };
+    const tower = /^t:/.test(s.key), lv = tower ? 't:r' + Math.floor(Math.random() * 1e9).toString(36) : s.key, info = about(lv);
+    return info && !info.cant && (tower || info.level === s.level) ? { lv, info } : null;
   }
 
   const send = (a, id, more) => N().event(Object.assign({ k: 'race', a, race: id }, more));
   const others = () => N().players.filter(p => !N().isMuted(p));
   const racing = () => !!race && !race.over;
   function canStart() { return N().connected && others().length > 0 && !racing() && !own && !joined && !toStart && !open.size; }
+  const canInvite = () => canStart() && !!here();
 
   // ---------- inviting ----------
-  function invite(lv) {
+  function invite(at) {
     if (!canStart()) return "that doesn't work right now";
     if (clock - lastOwn < 4) return 'one moment...';
-    const info = about(lv);
-    if (!info || info.cant) return "that doesn't work right now";
+    const { lv, info } = at;
     const id = Array.from({ length: 8 }, () => Math.floor(Math.random() * 36).toString(36)).join('');
     own = { id, lv, info, yes: new Set(), no: new Set(), until: clock + ASK + GRACE, now: false };
     lastOwn = clock;
-    send('inv', id, { lv });
+    send('inv', id, /^h:/.test(lv) ? { lv, ln: info.name } : { lv });
     return '';
   }
   function callOff() {
@@ -153,11 +166,11 @@ G.Party = (function () {
 
   // ---------- being invited ----------
   function onInvite(m, p) {
-    const info = about(m.lv);
+    const info = about(m.lv, m.ln);
     if (!info || open.has(m.race) || clock - (lastAsk.has(p.id) ? lastAsk.get(p.id) : -99) < 3) return;
     lastAsk.set(p.id, clock);
     dropFrom(p.id);          // (one from each player)
-    open.set(m.race, { from: p.id, until: clock + ASK + GRACE });
+    open.set(m.race, { from: p.id, until: clock + ASK + GRACE, yes: new Set() });
     if (own) {
       // both at the same moment: the one with the lower number stays, the same choice on both sides
       if (p.id > N().id) { open.delete(m.race); return; }
@@ -182,7 +195,8 @@ G.Party = (function () {
       return;
     }
     const q = asks[0];
-    if (!q || (yes && q.info.cant)) return;
+    if (!q || (yes && (q.info.cant || q.getting))) return;
+    if (yes && q.info.need) { getLevel(q); return; }
     asks.shift();
     if (!q.info.cant) send(yes ? 'yes' : 'no', q.id);
     if (!yes) return;
@@ -190,6 +204,20 @@ G.Party = (function () {
     q.until = clock + ASK + NO_START;
     for (const o of asks) if (!o.info.cant) send('no', o.id);
     asks = [];
+  }
+  // a level somebody made that isn't here: it is sent first, then I'm in
+  function getLevel(q) {
+    const p = others().find(o => o.id === q.from);
+    if (!p) return;
+    q.getting = true;
+    N().askFor(p, q.lv, (got) => {
+      q.getting = false;
+      if (asks[0] !== q) return;     // (said no meanwhile, or it's over)
+      if (got) { Object.assign(q.info, got, { need: false }); answer(true); return; }
+      q.info.cant = 'the level did not arrive';
+      q.until = Math.min(q.until, clock + 6);
+      send('no', q.id);
+    });
   }
   // Y and N as this keyboard prints them (on a Slovene one, Y is where Z is on an American one).
   // If the game itself uses one of them, 8 and 9 take their place.
@@ -204,6 +232,8 @@ G.Party = (function () {
     const id = m.race, a = m.a;
     if (a === 'inv') return onInvite(m, p);
     if (a === 'yes' || a === 'no') {
+      const o = open.get(id);
+      if (o && o.from !== p.id) { if (a === 'yes') o.yes.add(p.id); else o.yes.delete(p.id); }
       if (!own || own.id !== id) return;
       own.yes.delete(p.id); own.no.delete(p.id);
       if (a === 'no') own.no.add(p.id);
@@ -254,14 +284,14 @@ G.Party = (function () {
     const racers = new Map([[me.id, me]]);
     for (const p of others()) if (ids.includes(p.id)) racers.set(p.id, { id: p.id, name: p.name, color: p.color, state: 'run', v: 0, time: 0, assisted: false });
     if (racers.size < 2) { N().say('nobody is left to race with', K.textDim); return; }
-    race = { id, lv, info, racers, me, run: null, extra: 0, sent: clock, sentV: 0, first: null, over: false, winner: null };
+    race = { id, lv, info, racers, me, run: null, extra: 0, sent: clock, sentV: 0, first: null, firstAt: null, over: false, winner: null };
     joined = null; asks = [];
     if (G.UI.modalOpen) G.UI.closeModal();
     if (G.Input.capturing) G.Input.cancelCapture();
     starting = true;
     try {
       if (info.tower) G.Climb.start({ kind: 'race', seed: info.seed, hold: 3, onOver: towerOver(race) });
-      else G.Game.setScene('play', { level: info.level, key: lv, netKey: lv, startRoom: 0, mode: levelMode(info) });
+      else G.Game.setScene('play', { level: info.level, key: info.key || lv, netKey: lv, startRoom: 0, mode: levelMode(info) });
     } finally { starting = false; }
     if (!race.run) giveUp();
   }
@@ -288,6 +318,7 @@ G.Party = (function () {
     const me = race.me;
     Object.assign(me, { state: 'end', time: G.clamp(time + race.extra, 0.001, MAX_TIME), assisted: !!assisted });
     tell();
+    if (!me.assisted) add(['races']);
   }
   function tell() {
     const me = race.me;
@@ -302,32 +333,43 @@ G.Party = (function () {
   }
   const mine = (s) => !!race && race.run === s.run && race.me.state === 'run' && !race.over;
 
-  // sorted: finished runs (with assists after the others), who is still running, who is out
+  // sorted: the winner, finished runs (with assists after the others), who is still running, who is out
   function order(r) {
-    const tower = r.info.tower, rank = (q) => (q.state === 'end' ? (q.assisted ? 1 : 0) : q.state === 'run' ? 2 : 3);
+    const tower = r.info.tower, rank = (q) => (q === r.winner ? -1 : q.state === 'end' ? (q.assisted ? 1 : 0) : q.state === 'run' ? 2 : 3);
     return [...r.racers.values()].sort((a, b) => rank(a) - rank(b)
       || (tower || a.state !== 'end' ? b.v - a.v : 0) || a.time - b.time || a.id - b.id);
   }
-  function checkRace(dt) {
+  function won(q) {
+    race.winner = q;
+    if (q === race.me) add(['wins']);
+    if (G.Game.scene !== 'raceend') N().say((q === race.me ? 'you' : q.name) + ' won the race!', K.good, 8);
+  }
+  // missed: seconds this page stood still (a hidden tab)
+  function checkRace(dt, missed) {
     const s = S(), me = race.me, list = [...race.racers.values()];
-    // a pause doesn't stop the race's clock
-    if (me.state === 'run' && G.Game.scene !== 'play' && !(s.hold > 0)) race.extra += dt;
+    // neither a pause nor a hidden tab stops the race's clock
+    if (me.state === 'run') race.extra += missed + (G.Game.scene !== 'play' ? dt : 0);
     if (N().status === 'on' || !N().inGame) {   // (while reconnecting nobody is known)
       const now = N().inGame ? N().players : [];
       for (const q of list) if (q !== me && q.state === 'run' && !now.some(p => p.id === q.id)) q.state = 'out';
     }
     if (race.first == null && list.some(q => q.state === 'end')) race.first = clock;
     if (race.first != null && clock - race.first > LAST) for (const q of list) if (q.state === 'run') q.state = 'out';
-    if (list.some(q => q.state === 'run')) {
+    const running = list.some(q => q.state === 'run');
+    if (!race.winner && !race.info.tower) {      // (a run with assists can't win)
+      const top = list.filter(q => q.state === 'end' && !q.assisted).sort((a, b) => a.time - b.time || a.id - b.id)[0];
+      if (top && race.firstAt == null) race.firstAt = clock;
+      if (top && (!running || clock - race.firstAt >= SETTLE)) won(top);
+    }
+    if (running) {
       const wait = me.state === 'run' && me.v !== race.sentV ? (race.info.tower ? 1 : 0) : AGAIN;
       if (clock - race.sent >= wait) tell();
       return;
     }
     race.over = true;
     const top = order(race)[0];
-    race.winner = top && top.state === 'end' && !top.assisted ? top : null;
-    if (me.state === 'end' && !me.assisted) add(race.winner === me ? ['races', 'wins'] : ['races']);
-    if (G.Game.scene !== 'raceend') N().say(race.winner ? (race.winner === me ? 'you' : race.winner.name) + ' won the race' : 'the race is over', K.good, 8);
+    if (!race.winner && race.info.tower && top.state === 'end' && !top.assisted) won(top);
+    if (!race.winner && G.Game.scene !== 'raceend') N().say('the race is over', K.good, 8);
   }
 
   // every run passes here (js/game.js: plugins); only the race's own is looked at
@@ -350,14 +392,14 @@ G.Party = (function () {
   // ---------- every step, in every scene ----------
   function update(dt) {
     // (a hidden tab doesn't step: the time it missed counts for invitations)
-    const now = performance.now() / 1000, gap = real == null ? 0 : now - real;
+    const now = performance.now() / 1000, gap = real == null ? 0 : now - real, missed = gap > 1 ? gap - dt : 0;
     real = now;
-    clock += gap > 1 ? gap : dt;
+    clock += dt + missed;
     if (results) showResults();
     if (!N().inGame) {
       own = null; joined = null; toStart = null; asks = []; hinted = false; onFor = 0;
       open.clear(); lastAsk.clear(); emotes.clear();
-      if (race && !race.over) checkRace(dt);
+      if (race && !race.over) checkRace(dt, missed);
       return;
     }
     for (const [id, e] of emotes) if (id && clock - e.at > EMOTE_TIME) emotes.delete(id);
@@ -368,10 +410,10 @@ G.Party = (function () {
     keys();
     if (own) checkOwn();
     if (toStart) { const t = toStart; toStart = null; begin(t.id, t.lv, t.info, t.ids); }
-    if (race && !race.over) checkRace(dt);
+    if (race && !race.over) checkRace(dt, missed);
     if (!hinted && G.Game.scene === 'play' && N().connected && here.length) {
       onFor += dt;
-      if (onFor > 2) { hinted = true; N().say('emotes, keys 1-6:  ' + EMOTES.map(e => e[0]).join('  '), K.textDim, 8); }
+      if (onFor > 2) { hinted = true; N().say('emotes, keys 1-6:  ' + EMOTES.map(e => e[0]).join('  '), K.textDim, 8); if (canInvite()) N().say('race them:  Esc > Invite to a race', K.textDim, 8); }
     }
   }
   function keys() {
@@ -396,10 +438,12 @@ G.Party = (function () {
     const q = joined || asks[0];
     if (!q) return;
     const r = R(), [, , y, n] = answerKeys(), left = Math.max(1, Math.ceil(q.until - clock));
-    const top = q.name.slice(0, 12) + (q === joined ? "'s race on " : ' starts a race on ') + q.info.name;
-    const low = q === joined ? "you're in, it starts soon   " + n + ' step out'
+    const o = open.get(q.id), more = o ? o.yes.size : 0;   // (besides whoever invited and me)
+    const top = q.name.slice(0, 12) + (q === joined ? "'s race: " : ' invites you to race: ') + q.info.name;
+    const low = q === joined ? "you're in" + (more ? ' with ' + (more + 1) + ' others' : '') + ', it starts soon   ' + n + ' step out'
       : q.info.cant ? q.info.cant + '   ' + n + ' close'
-        : y + ' join   ' + n + ' not now   ' + left + 's' + (q.info.locked ? '   (locked: unlocks nothing)' : '');
+        : q.getting ? 'getting the level...   ' + n + ' never mind'
+        : y + ' join   ' + n + ' not now   ' + left + 's' + (more ? '   ' + (more + 1) + ' in' : '') + (q.info.locked ? '   (unlocks nothing)' : '');
     r.box(0, 1, COLS, 4, K.accent);
     r.textCenter(2, top.slice(0, 52), K.text);
     r.textCenter(3, low.slice(0, 52), q.info.cant ? K.textDim : K.accent);
@@ -409,7 +453,6 @@ G.Party = (function () {
     if (r.info.tower) return q.v + ' up' + (q.state === 'run' ? '..' : '');
     return q.state === 'end' ? G.fmtTime(q.time) : 'room ' + (q.v + 1) + '/' + r.info.level.rooms.length;
   }
-  const colorOf = (q) => G.visibleColor(q.color);
   function drawRace(s) {
     const r = R(), all = order(race), list = all.slice(0, 5);
     if (!list.includes(race.me)) list[4] = race.me;
@@ -418,7 +461,7 @@ G.Party = (function () {
     const row = CFG.VIEW_TOP + (G.Settings.counter && G.Settings.counterAt === 'tr' ? 1 : 0);
     r.fillCells(COLS - w, row, w, rows.length, G.bgA(0.88));
     rows.forEach(([name, text, q], i) => {
-      r.text(COLS - w + 1, row + i, name, q.state === 'out' ? K.textDim : colorOf(q));
+      r.text(COLS - w + 1, row + i, name, q.state === 'out' ? K.textDim : q.color);
       r.textRight(COLS - 1, row + i, text, q.state === 'end' ? K.good : K.textDim);
     });
     if (race.me.state !== 'run') return;
@@ -428,49 +471,39 @@ G.Party = (function () {
     r.label(CFG.VIEW_COLS * C / 2, 8 * C, [[n, K.accent]], s.hold > 0 ? 1 : 1 - s.run.time / 0.6, 4);
   }
 
-  // ---------- the screen that starts one ----------
+  // ---------- the inviter's screen: who is in ----------
   let msg = '';
   function raceMsg(text) { msg = text; if (G.Game.scene !== 'race') N().say(text, K.textDim); }
   G.Game.register('race', {
-    enter() {
-      msg = '';
-      this.back = S().live && S().room ? 'pause' : 'title';
-      const at = here(), go = (lv) => { msg = invite(lv); };
-      const items = [];
-      if (at) items.push({ label: at.info.name.slice(0, 40), action: () => go(at.lv) });
-      if (!about('t:x').cant) items.push({ label: 'A random tower', action: () => go('t:r' + Math.floor(Math.random() * 1e9).toString(36)) });
-      items.push({ label: 'Back', action: () => G.Game.setScene(this.back) });
-      this.menu = new G.Menu(items);
-      this.at = at;
+    enter() { this.ask(); },
+    ask() {
+      const at = here();
+      if (at) this.at = at;
+      msg = at ? invite(at) : "that doesn't work right now";
     },
     leave() { callOff(); },     // (at the start there is nothing left to call off)
     update() {
       const inp = G.Input.state;
-      if (own) {
-        if (inp.hit.back) { callOff(); msg = 'called off'; } else if (inp.hit.confirm) own.now = true;
-        return;
-      }
-      if (inp.hit.back) { G.Game.setScene(this.back); return; }
-      this.menu.update();
+      if (inp.hit.back) { callOff(); G.Game.setScene(S().live && S().room ? 'pause' : 'title'); return; }
+      if (!inp.hit.confirm) return;
+      if (own) own.now = true; else this.ask();
     },
     draw() {
       const r = R();
-      r.titleCenter(5, 'RACE THE OTHERS');
+      r.titleCenter(5, 'RACE INVITATION');
       if (!own) {
-        this.menu.draw(8, 30);
-        r.textCenter(13, this.at && this.at.info.level ? 'the level: from its first room, fastest run wins' : '', K.textDim);
-        r.textCenter(14, 'the tower: one life each, highest wins', K.textDim);
-        r.textCenter(16, 'the others get 12 seconds to join', K.textDim);
-        r.textCenter(18, msg, K.warn);
+        r.textCenter(11, msg, K.warn);
+        r.textCenter(21, 'Enter invite again   Esc back', K.accent);
         return;
       }
-      r.textCenter(7, 'on ' + own.info.name.slice(0, 48), K.text);
-      others().slice(0, 9).forEach((p, i) => {
+      r.textCenter(7, own.info.name.slice(0, 48), K.text);
+      r.textCenter(8, own.info.tower ? 'one life each, the highest wins' : 'first one through the level wins', K.textDim);
+      others().sort((a, b) => own.yes.has(b.id) - own.yes.has(a.id)).slice(0, 9).forEach((p, i) => {
         const yes = own.yes.has(p.id), no = own.no.has(p.id);
-        r.text(16, 9 + i, p.name.slice(0, 12), colorOf(p));
-        r.text(31, 9 + i, yes ? 'joined' : no ? 'not now' : '...', yes ? K.good : K.textDim);
+        r.text(16, 10 + i, p.name.slice(0, 12), p.color);
+        r.text(31, 10 + i, yes ? 'joined' : no ? 'not now' : '...', yes ? K.good : K.textDim);
       });
-      r.textCenter(19, 'waiting for answers  ' + Math.max(0, Math.ceil(own.until - clock)) + 's', K.textDim);
+      r.textCenter(20, (own.yes.size ? (own.yes.size + 1) + ' in, ' : '') + 'waiting for answers  ' + Math.max(0, Math.ceil(own.until - clock)) + 's', K.textDim);
       r.textCenter(21, (own.yes.size ? 'Enter start now   ' : '') + 'Esc call it off', K.accent);
     },
   });
@@ -482,7 +515,7 @@ G.Party = (function () {
       this.t += CFG.DT;
       const inp = G.Input.state;
       if (this.race && !(this.t > 0.4 && (inp.hit.confirm || inp.hit.back))) return;
-      G.Game.setScene('select', { mode: 'play', at: this.race && !this.race.info.tower ? this.race.lv : null });
+      G.Game.setScene('select', { mode: 'play', at: this.race && !this.race.info.tower ? this.race.info.key || this.race.lv : null });
     },
     draw() {
       const r = R(), q = this.race;
@@ -496,19 +529,19 @@ G.Party = (function () {
         const y = 4 + i, wins = q.winner === p, x = 8;
         const no = p.state === 'end' && !p.assisted ? ++place + '.' : ' -';
         r.text(x, y, no.padStart(3), K.textDim);
-        r.text(x + 4, y, p.name.slice(0, 12) + (p === q.me ? ' (you)' : ''), p.state === 'out' ? K.textDim : colorOf(p));
+        r.text(x + 4, y, p.name.slice(0, 12) + (p === q.me ? ' (you)' : ''), p.state === 'out' ? K.textDim : p.color);
         r.textRight(COLS - 7, y, result(q, p) + (p.assisted ? ' (assist)' : ''), wins ? K.good : p.state === 'end' ? K.text : K.textDim);
       });
       const wait = list.filter(p => p.state === 'run').map(p => p.name.slice(0, 12));
-      const line = q.over ? (q.winner ? (q.winner === q.me ? 'You won!' : q.winner.name.slice(0, 12) + ' won!') : 'Nobody won this time.')
+      const line = q.over || q.winner ? (q.winner ? (q.winner === q.me ? 'You won!' : q.winner.name.slice(0, 12) + ' won!') : 'Nobody won this time.')
         : 'waiting for ' + (wait.length > 2 ? wait.length + ' players' : wait.join(' and ')) + '...';
       if (list.length < 15 && (this.res.newBest || q.extra >= 1)) {
         r.textCenter(19, [this.res.newBest ? 'new best time!' : '', q.extra >= 1 ? 'with ' + G.fmtTime(q.extra) + ' paused' : ''].filter(Boolean).join('   '), K.textDim);
       }
-      r.textCenter(20, line, q.over ? K.good : K.textDim);
+      r.textCenter(20, line, q.over || q.winner ? K.good : K.textDim);
       r.textCenter(21, 'Enter continue', K.textDim);
     },
   });
 
-  return { canStart, onEvent, drawEmote, summary, update, draw };
+  return { canStart, canInvite, onEvent, drawEmote, summary, update, draw };
 })();

@@ -1,7 +1,7 @@
 'use strict';
 // Tile legend: the characters a level map may contain, with their color on screen, their name in
 // the editor (at most 12 letters) and, if it differs from the map character, the glyph drawn.
-// (Colors are getters: a theme can change them, G.useTheme in js/config.js.)
+// (Colors are getters: some follow the player's two colors, G.theme in js/config.js.)
 // What each one does lives in the code that handles it: walls and crumble blocks in G.Physics,
 // spikes and death squares in the player, objects (crystal, spring, collectible, checkpoint) in G.Objects.
 (function () {

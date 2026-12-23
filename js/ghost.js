@@ -1,6 +1,6 @@
 'use strict';
-// Medals for best times (G.Medals), and ghosts (G.Ghosts): your best run of a level, or one a friend
-// sent you, plays along as a see-through @. A ghost is where the player was, 20 times a second.
+// Medals for best times (G.Medals), and ghosts (G.Ghosts): your best run of a level plays along as a
+// see-through @. A ghost is where the player was, 20 times a second.
 
 // ---------- medals ----------
 // Bronze: beaten (any best time). Silver and gold: under a time worked out from the test player's.
@@ -69,13 +69,12 @@ G.Medals = (function () {
 })();
 
 // ---------- ghosts ----------
-// Kept as text: <time>.<level>.<maker>.<room>.<room>... The time is in ms (base 36), <level> a hash of
-// the level's maps (a ghost of an edited level would run through walls), <maker> the name in a pasted
-// one, <room> = <when it was entered>,<positions>. Positions, in letters of ABC:
+// Kept as text: <time>.<level>.<unused>.<room>.<room>... The time is in ms (base 36), <level> a hash of
+// the level's maps (a ghost of an edited level would run through walls), <unused> was a name,
+// <room> = <when it was entered>,<positions>. Positions, in letters of ABC:
 //   two letters      moved this far since the last one (each 1..63: -31..31 units)
 //   0j + 3 + 3       is at this place now (x, y): the start, a respawn
 //   0s + 2           stayed there this many times       0x + 2   the same, dead (not shown)
-// A code to send is TSG1.<level's key>.<that text>.<checksum>.
 G.Ghosts = (function () {
   const CFG = G.CFG, K = CFG.COLORS, C = CFG.CELL;
   const RATE = 20, MAX_TIME = 600;                    // positions a second; longer runs aren't kept (s)
@@ -84,7 +83,6 @@ G.Ghosts = (function () {
   const ABC = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_';
   const VAL = new Map(Array.from(ABC, (c, i) => [c, i]));
   const FAR = 31, SHIFT = 1024, EDGE = 64;            // EDGE: how far out of its room a ghost can be
-  const MARK = 'TSG1.';
   const ALPHA = 0.35, SPLIT_T = 2;
 
   function hash(s) {
@@ -98,13 +96,9 @@ G.Ghosts = (function () {
     return lv && Array.isArray(lv.rooms) && lv.rooms.length && lv.rooms.every(r => r && Array.isArray(r.map)) ? lv : null;
   };
   const print = (lv) => hash(lv.rooms.map(r => r.map.join('\n')).join('\n\n'));
-  const cleanName = (s) => G.toAscii(String(s == null ? '' : s).slice(0, 200)).trim().slice(0, 12);
-  // any text in the letters a code may have
-  const esc = (s) => s.replace(/[^\w:-]/g, c => '~' + c.charCodeAt(0).toString(16).padStart(2, '0'));
-  const unesc = (s) => s.replace(/~([0-9a-f]{2})/g, (m, h) => String.fromCharCode(parseInt(h, 16)));
   const digits = (n, len) => { let s = ''; for (; len > 0; len--) { s = ABC[n & 63] + s; n >>= 6; } return s; };
 
-  // g: { t: ms, name, at: [ms each room was entered at], rooms: [{ x: [], y: [], f: [] }] }
+  // g: { t: ms, at: [ms each room was entered at], rooms: [{ x: [], y: [], f: [] }] }
   // f: 0 = moved here from the one before, 1 = jumped here (not blended), 2 = dead
   function encode(g, lv) {
     const body = (r) => {
@@ -126,7 +120,7 @@ G.Ghosts = (function () {
       flush();
       return s;
     };
-    return [g.t.toString(36), print(lv), esc(g.name)].concat(g.rooms.map((r, i) => g.at[i].toString(36) + ',' + body(r))).join('.');
+    return [g.t.toString(36), print(lv), ''].concat(g.rooms.map((r, i) => g.at[i].toString(36) + ',' + body(r))).join('.');
   }
 
   // That text -> g, or null when anything about it is wrong for this level. Trusts nothing.
@@ -135,7 +129,7 @@ G.Ghosts = (function () {
     const p = text.split('.'), n = lv.rooms.length;
     if (p.length !== n + 3 || p[1] !== print(lv) || !/^[\w:~-]{0,36}$/.test(p[2])) return null;
     const int = (s) => (/^[0-9a-z]{1,6}$/.test(s) ? parseInt(s, 36) : NaN);
-    const g = { t: int(p[0]), name: cleanName(unesc(p[2])), at: [], rooms: [] };
+    const g = { t: int(p[0]), at: [], rooms: [] };
     if (!(g.t > 0 && g.t <= MAX_TIME * 1000)) return null;
     const parts = p.slice(3).map(s => s.split(','));
     if (!parts.every(q => q.length === 2)) return null;
@@ -175,39 +169,34 @@ G.Ghosts = (function () {
   }
 
   // ---------- keeping them ----------
-  // { best: { key: text }, friend: { key: text } }: read when first needed, each ghost when it's used
-  const KINDS = ['best', 'friend'];
+  // { best: { key: text } }: read when first needed, each ghost when it's used
   let cache = null;
-  let read = {};      // kind + key -> { text, g }: the ones read already
+  let read = {};      // key -> { text, g }: the ones read already
   function store() {
     if (cache) return cache;
-    const raw = G.Store.get('ghosts', null);
-    cache = { best: {}, friend: {} };
-    for (const k of KINDS) {
-      const from = raw && typeof raw === 'object' && raw[k];
-      if (from && typeof from === 'object') for (const key of Object.keys(from)) if (isKey(key) && typeof from[key] === 'string' && from[key].length <= MAX_LEN) cache[k][key] = from[key];
-    }
+    const raw = G.Store.get('ghosts', null), from = raw && typeof raw === 'object' && raw.best;
+    cache = { best: {} };
+    if (from && typeof from === 'object') for (const key of Object.keys(from)) if (isKey(key) && typeof from[key] === 'string' && from[key].length <= MAX_LEN) cache.best[key] = from[key];
     return cache;
   }
-  const stored = (kind, key) => (Object.prototype.hasOwnProperty.call(store()[kind], key) ? store()[kind][key] : null);
-  function get(kind, key, lv) {
-    const text = stored(kind, key), id = kind + key;
+  const stored = (key) => (Object.prototype.hasOwnProperty.call(store().best, key) ? store().best[key] : null);
+  function get(key, lv) {
+    const text = stored(key);
     if (!text) return null;
     lv = lv || levelOf(key);
     // (your own levels change in the editor: looked at again each time a run starts, see start)
-    if (!read[id] || read[id].text !== text) read[id] = { text, g: decode(text, lv) };
-    return read[id].g;
+    if (!read[key] || read[key].text !== text) read[key] = { text, g: decode(text, lv) };
+    return read[key].g;
   }
   // the one that can go first: its level is gone, then a level of your own, then the oldest
   function dropOne() {
-    const list = [];
-    for (const kind of KINDS) Object.keys(cache[kind]).forEach((key, i) => list.push({ kind, key, i, p: !levelOf(key) ? 0 : key.startsWith('c:') ? 1 : 2 }));
+    const list = Object.keys(cache.best).map((key, i) => ({ key, i, p: !levelOf(key) ? 0 : key.startsWith('c:') ? 1 : 2 }));
     list.sort((a, b) => a.p - b.p || a.i - b.i);
     if (list.length < 2) return false;                // (never the last one)
-    delete cache[list[0].kind][list[0].key];
+    delete cache.best[list[0].key];
     return true;
   }
-  const size = () => KINDS.reduce((n, k) => Object.keys(cache[k]).reduce((m, key) => m + key.length + cache[k][key].length + 6, n), 0);
+  const size = () => Object.keys(cache.best).reduce((n, key) => n + key.length + cache.best[key].length + 6, 0);
   function save() {
     while (size() > MAX_ALL && dropOne());
     G.Store.set('ghosts', cache);
@@ -215,36 +204,33 @@ G.Ghosts = (function () {
     for (let i = 0; i < 6 && G.Store.failed(); i++) {
       const half = size() / 2;
       while (size() > half && dropOne());
-      if (i === 5) cache = { best: {}, friend: {} };
+      if (i === 5) cache = { best: {} };
       G.Store.set('ghosts', cache);
     }
   }
-  function put(kind, key, text) {
-    const s = store()[kind];
+  function put(key, text) {
+    const s = store().best;
     delete s[key];                                    // (the newest goes to the end)
     s[key] = text;
   }
-  function reset() { cache = { best: {}, friend: {} }; read = {}; G.Store.set('ghosts', cache); }
+  function reset() { cache = { best: {} }; read = {}; G.Store.set('ghosts', cache); }
   // from a saves file: the faster of the two, if it is for a level as it is here
   function merge(raw) {
+    const from = raw && typeof raw === 'object' && raw.best;
+    if (!from || typeof from !== 'object') return false;
     let got = false;
-    if (!raw || typeof raw !== 'object') return false;
-    for (const kind of KINDS) {
-      const from = raw[kind];
-      if (!from || typeof from !== 'object') continue;
-      for (const key of Object.keys(from).slice(0, MAX_KEYS)) {
-        const lv = levelOf(key), g = lv && decode(from[key], lv);
-        if (!g) continue;
-        const mine = decode(stored(kind, key), lv);
-        if (mine && mine.t <= g.t) continue;
-        put(kind, key, encode(g, lv));                // (written again: nothing of the file's own text)
-        got = true;
-      }
+    for (const key of Object.keys(from).slice(0, MAX_KEYS)) {
+      const lv = levelOf(key), g = lv && decode(from[key], lv);
+      if (!g) continue;
+      const mine = decode(stored(key), lv);
+      if (mine && mine.t <= g.t) continue;
+      put(key, encode(g, lv));                        // (written again: nothing of the file's own text)
+      got = true;
     }
     if (got) save();
     return got;
   }
-  const all = () => ({ best: Object.assign({}, store().best), friend: Object.assign({}, store().friend) });
+  const all = () => ({ best: Object.assign({}, store().best) });
   G.SaveFile.addRecords('ghosts', { all, merge, reset });
 
   // ---------- recording and playing (looks at every run) ----------
@@ -258,11 +244,7 @@ G.Ghosts = (function () {
     room.f.push(dead ? 2 : jumped || !n || room.f[n - 1] === 2 ? 1 : 0);
   }
   // the ghost to show in this run, or null
-  function shown(S) {
-    const kind = G.Settings.ghost;
-    if (!mine(S) || !KINDS.includes(kind)) return null;
-    return get(kind, S.key, S.level) || (kind === 'friend' ? get('best', S.key, S.level) : null);   // (none pasted for this level: yours)
-  }
+  const shown = (S) => (mine(S) && G.Settings.ghost !== 'off' ? get(S.key, S.level) : null);
   // where ghost g is at time t (s) in room i: { x, y }, or null (another room, dead, finished)
   function place(g, i, t) {
     if (!g || !g.rooms[i]) return null;
@@ -290,7 +272,7 @@ G.Ghosts = (function () {
         }
       } else if (!fresh) r.cut = true;
       if (!fresh || !i || S.run.assisted || G.Settings.ghost === 'off') return;
-      const best = get('best', S.key, S.level);
+      const best = get(S.key, S.level);
       if (best) {
         const d = Math.round(S.run.time * 1000 - best.at[i]) / 1000;
         r.split = { d, text: (d < 0 ? '-' : '+') + Math.abs(d).toFixed(2), t: SPLIT_T };
@@ -309,10 +291,10 @@ G.Ghosts = (function () {
     done(S, res) {
       const r = mine(S);
       if (!r || !r.rec || res.assisted || res.midStart || res.time > MAX_TIME) return;
-      const had = get('best', S.key, S.level), t = Math.round(res.time * 1000);
+      const had = get(S.key, S.level), t = Math.round(res.time * 1000);
       if (!res.newBest && had && had.t <= t) return;   // (a best time from before there were ghosts has none)
-      const text = encode({ t, name: '', at: r.rec.at, rooms: r.rec.rooms }, S.level);
-      if (decode(text, S.level)) { put('best', S.key, text); save(); }
+      const text = encode({ t, at: r.rec.at, rooms: r.rec.rooms }, S.level);
+      if (decode(text, S.level)) { put(S.key, text); save(); }
     },
     stop() { run = null; },
     under(S, R, a) {
@@ -320,10 +302,7 @@ G.Ghosts = (function () {
       if (!g) return;
       const at = place(g, S.roomIndex, S.run.time - (S.done || S.hold > 0 ? 0 : CFG.DT * (1 - a)));
       if (!at) return;
-      const friend = G.Settings.ghost === 'friend' && g === get('friend', S.key, S.level), p = S.player, x = at.x + p.w / 2;
-      const color = friend ? K.exit : K.text;
-      R.cell(x - C / 2, at.y + p.h - C, '@', color, ALPHA);
-      if (friend && g.name) R.label(x, at.y - 1.5 - C, [[g.name, color]], 0.55, 0.6);
+      R.cell(at.x + S.player.w / 2 - C / 2, at.y + S.player.h - C, '@', K.text, ALPHA);
     },
     // the time against your best run's when you came into this room, under the room's banner and hints
     screen(S, R) {
@@ -337,70 +316,8 @@ G.Ghosts = (function () {
   };
   G.Play.plugins.push(plugin);
 
-  // ---------- codes to send ----------
-  // your best run of a level as a code, or null
-  function code(key) {
-    const lv = levelOf(key), g = lv && decode(stored('best', key), lv);
-    if (!g) return null;
-    g.name = cleanName(G.Net && G.Net.conf().name);
-    const s = esc(key) + '.' + encode(g, lv);
-    return MARK + s + '.' + hash(s);
-  }
-  // a pasted code -> { key, level, g }; throws an Error with a message for the player
-  function parse(text) {
-    const broken = 'That ghost code is broken. Copy all of it.';
-    if (typeof text !== 'string' || text.length > MAX_LEN * 2) throw new Error('That is too long for a ghost code.');
-    const from = text.indexOf(MARK);
-    if (from < 0) throw new Error('That is not a ghost code.');
-    const s = text.slice(from + MARK.length).replace(/\s+/g, '');   // (a chat may have cut it into lines)
-    const m = /^([\w:~-]{1,240})\.([\w:~,.-]+)\.([0-9a-z]{1,7})$/.exec(s);
-    if (!m || hash(m[1] + '.' + m[2]) !== m[3]) throw new Error(broken);
-    const key = unesc(m[1]), level = levelOf(key);
-    // (The Gauntlet stays a secret until you find it)
-    if (!level || (G.Levels.isSecret(level) && !G.Levels.gauntletVisible())) throw new Error("You don't have that ghost's level.");
-    if (m[2].split('.')[1] !== print(level)) throw new Error('That ghost is from another version of the level.');
-    const g = decode(m[2], level);
-    if (!g) throw new Error(broken);
-    return { key, level, g };
-  }
-  const titleOf = (key, lv) => (/^[bx]:/.test(key) ? G.Levels.title(lv) : lv.name);
-  // Keep a pasted code's ghost and show it from now on. Returns the message for the player.
-  function add(text) {
-    const { key, level, g } = parse(text);
-    put('friend', key, encode(g, level));
-    save();
-    G.Settings.ghost = 'friend';
-    G.saveSettings();
-    const s = 'Ghost for ' + G.toAscii(titleOf(key, level)).slice(0, 32) + ' saved.', more = ' Options > Ghost shows it.';
-    return (s + more).length <= CFG.VIEW_COLS - 2 ? s + more : s;
-  }
-  // a short message on the screen that is open (the level select)
-  function tell(msg) { const c = G.Game.current; if (c && c.flash) c.flash(msg); return msg; }
-  function copy(key) {
-    const s = code(key);
-    if (!s) return tell('No ghost here yet: finish this level once.');
-    const lv = levelOf(key);
-    G.UI.showModal('Your ghost for ' + titleOf(key, lv) + ', ' + G.fmtTime(get('best', key).t / 1000) + '. Copy this text (Ctrl+C) and send it to a friend:', s);
-    return s;
-  }
-  // The text window, empty: a code pasted into it is used at once.
-  function paste() {
-    const ask = "Paste a friend's ghost code here (Ctrl+V):", ta = document.getElementById('modalText'), msg = document.getElementById('modalMsg');
-    let says = ask;
-    G.UI.showModal(ask, '');
-    ta.oninput = () => {
-      if (!G.UI.modalOpen || msg.textContent !== says) { ta.oninput = null; return; }   // (another window by now)
-      if (ta.value.trim().length < MARK.length) return;                               // (typing)
-      try {
-        const done = add(ta.value);
-        ta.oninput = null;
-        G.UI.closeModal();
-        tell(done);
-      } catch (e) { msg.textContent = says = e.message + ' ' + ask; }
-    };
-  }
   return {
-    has: (key) => !!stored('best', key), copy, paste, code, add, parse, get, place, shown, merge, reset, all,
+    has: (key) => !!stored(key), get, encode, decode, place, shown, merge, reset, all,
     get split() { return run && run.split; },   // (tests)
   };
 })();

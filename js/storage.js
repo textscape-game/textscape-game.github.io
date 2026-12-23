@@ -80,7 +80,7 @@ G.cleanSettings = function (raw, base) {
   if (typeof r.counterAt === 'string' && Object.prototype.hasOwnProperty.call(G.COUNTER_SPOTS, r.counterAt)) out.counterAt = r.counterAt;
   for (const k of ['color', 'dashColor']) out[k] = G.hexColor(r[k]) || base[k];
   // cosmetics: ids (whether it's known and unlocked is checked where it's used: G.Cosmetics.equipped)
-  for (const k of ['look', 'deathFx', 'trailFx', 'spawnFx', 'dustFx', 'pet', 'theme']) if (typeof r[k] === 'string' && /^[a-z0-9_-]{1,20}$/i.test(r[k])) out[k] = r[k];
+  for (const k of ['look', 'deathFx', 'trailFx', 'spawnFx', 'dustFx']) if (typeof r[k] === 'string' && /^[a-z0-9_-]{1,20}$/i.test(r[k])) out[k] = r[k];
   return out;
 };
 G.loadSettings = function () { G.Settings = G.cleanSettings(G.Store.get('settings', {}), G.DEFAULT_SETTINGS); };

@@ -630,7 +630,7 @@ G.Net = (function () {
     if (t - awakeT > KEEP_AWAKE) { awakeT = t; if (mode === 'server') poke(); }
     if (pendingGo && t - pendingGo.t > LEVEL_TIMEOUT) {
       say('no answer from ' + pendingGo.name + ' about their level', K.warn);
-      pendingGo = null;
+      dropAsk();
     }
     for (const p of players.values()) { place(p, t - DELAY); if (p.fxq.length) playFx(p, t - DELAY); }
     sendT -= dt;
@@ -716,6 +716,24 @@ G.Net = (function () {
   function play(level, key, netKey, rm) {
     G.Game.setScene('play', { level, key, netKey, startRoom: G.clamp(rm, 0, level.rooms.length - 1) });
   }
+  // a level somebody made (an h: key), if it's here: in your own list, or sent to you before
+  function customLevel(lv) {
+    const mine = G.Custom.list().find(l => levelKey(l, 'c:' + l.id) === lv);
+    if (mine) return { level: mine, key: 'c:' + mine.id };
+    return received.has(lv) ? { level: received.get(lv), key: 'm:' + lv } : null;
+  }
+  // Ask p for the level they're in. done (a race): called with { level, key }, or null when it
+  // doesn't come; without it you go there (the Multiplayer screen).
+  function askFor(p, lv, done) {
+    dropAsk();
+    pendingGo = { from: p.id, name: p.name, lv, r: p.r, t: now(), done };
+    send({ t: 'lvreq', to: p.id, lv });
+  }
+  function dropAsk() {
+    const go = pendingGo;
+    pendingGo = null;
+    if (go && go.done) go.done(null);
+  }
   // Start playing in the level and room where player p is.
   function goTo(p) {
     if (!p.lv) { say(p.name + ' is in the menus right now', K.textDim); return; }
@@ -726,11 +744,9 @@ G.Net = (function () {
     }
     if (/^[dt]:/.test(p.lv)) { say(p.name + ' is in ' + (p.lv[0] === 'd' ? 'a daily challenge' : 'a tower') + ': start it from the title screen', K.textDim); return; }
     if (/^[bx]:/.test(p.lv)) { say(p.name + ' is in a level this version of the game does not have', K.warn); return; }
-    const mine = G.Custom.list().find(l => levelKey(l, 'c:' + l.id) === p.lv);
-    if (mine) return play(mine, 'c:' + mine.id, p.lv, p.r);
-    if (received.has(p.lv)) return play(received.get(p.lv), 'm:' + p.lv, p.lv, p.r);
-    pendingGo = { from: p.id, name: p.name, lv: p.lv, r: p.r, t: now() };
-    send({ t: 'lvreq', to: p.id, lv: p.lv });
+    const have = customLevel(p.lv);
+    if (have) return play(have.level, have.key, p.lv, p.r);
+    askFor(p, p.lv);
     say('asking ' + p.name + ' for their level...', K.textDim);
   }
   function onLevelRequest(m) {
@@ -752,18 +768,25 @@ G.Net = (function () {
     if (!pendingGo || pendingGo.from !== m.id || m.lv !== pendingGo.lv) return;
     const go = pendingGo;
     pendingGo = null;
-    if (m.err || !m.level) { say(go.name + ' could not send it: ' + cleanText(m.err || 'no data', 30), K.warn); return; }
-    let level;
-    try { level = G.Editor.sanitize(m.level); } catch (e) { say('their level could not be loaded: ' + e.message, K.warn); return; }
-    const v = G.Level.validateLevel(level);
-    if (v.errors.length) { say('their level has a problem: ' + v.errors[0], K.warn); return; }
-    level.name = cleanText(level.name, 28) + ' (shared)';
-    received.set(go.lv, level);
-    if (received.size > 8) received.delete(received.keys().next().value);
+    const level = openLevel(m, go);
+    if (go.done) { go.done(level && { level, key: 'm:' + go.lv }); return; }
+    if (!level) return;
     // still waiting on the Multiplayer screen? then go; otherwise don't yank them out of what they're doing
     if (G.Game.scene !== 'multi') { say(go.name + "'s level arrived. Choose them again to go.", K.good); return; }
     play(level, 'm:' + go.lv, go.lv, go.r);
     say('playing ' + go.name + "'s level. Pause > Edit saves a copy.", K.good, 8);
+  }
+  // the level in an answer, checked and kept; or null, and the player is told why
+  function openLevel(m, go) {
+    if (m.err || !m.level) { say(go.name + ' could not send it: ' + cleanText(m.err || 'no data', 30), K.warn); return null; }
+    let level;
+    try { level = G.Editor.sanitize(m.level); } catch (e) { say('their level could not be loaded: ' + e.message, K.warn); return null; }
+    const v = G.Level.validateLevel(level);
+    if (v.errors.length) { say('their level has a problem: ' + v.errors[0], K.warn); return null; }
+    level.name = cleanText(level.name, 28) + ' (shared)';
+    received.set(go.lv, level);
+    if (received.size > 8) received.delete(received.keys().next().value);
+    return level;
   }
 
   // ---------- drawing ----------
@@ -819,7 +842,7 @@ G.Net = (function () {
 
   return {
     conf, setName, hostKind, setHostKind, p2pOk, lookChanged, myColor, host, join, leave, tick, othersIn, levelKey,
-    event, chatPrompt, goTo, where, say, drawFeed, drawHud, statusText, mute, isMuted, recordFx,
+    event, chatPrompt, goTo, customLevel, askFor, where, say, drawFeed, drawHud, statusText, mute, isMuted, recordFx,
     isHost: (p) => !!(room && room.p2p && p && p.id === 1),    // peer-to-peer: the host always has id 1
     server, refreshGames, gamesText, inviteLink, copyInvite, official, p2pPrefix,
     servers, choices, picked, pickServer, serverName,

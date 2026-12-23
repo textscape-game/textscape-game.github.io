@@ -33,13 +33,24 @@ G.Render = (function () {
     cache.clear();
   }
 
+  // a character's picture upside down
+  function turned(g) {
+    const c = document.createElement('canvas'), x = c.getContext('2d');
+    c.width = g.width; c.height = g.height;
+    x.translate(0, g.height); x.scale(1, -1);
+    x.drawImage(g, 0, 0);
+    return c;
+  }
+
   // One character in one color, cw x ch pixels (times scale: the editor's zoom).
   let ink = null;   // while this is a color, everything is drawn in it (a daily challenge's twist)
-  function glyph(chr, color, scale) {
+  let flipY = 0;    // while drawing a world upside down: screen y is this minus y (see glyphPx)
+  function glyph(chr, color, scale, over) {
     if (ink) color = ink;
     const s = scale || 1;
-    const key = chr + '\u0001' + color + (s === 1 ? '' : '\u0001' + s);
+    const key = chr + '\u0001' + color + (s === 1 ? '' : '\u0001' + s) + (over ? '\u0002' : '');
     let g = cache.get(key);
+    if (!g && over) cache.set(key, g = turned(glyph(chr, color, scale)));
     if (!g) {
       if (cache.size > 4000) cache.clear();
       const w = Math.max(1, Math.round(cw * s)), h = Math.max(1, Math.round(ch * s));
@@ -63,7 +74,7 @@ G.Render = (function () {
   // text around the same point: the top moves sideways by kx times the height, the bottom stays.
   function glyphPx(chr, color, px, py, alpha, sx, sy, kx) {
     if (chr === ' ' || alpha <= 0) return;
-    const g = glyph(chr, color);
+    const plain = !kx && (!sx || (sx === 1 && sy === 1)), g = glyph(chr, color, 1, plain && !!flipY);
     if (alpha != null && alpha < 1) ctx.globalAlpha = alpha;
     if (kx) {
       const w = cw * (sx || 1), h = ch * (sy || 1);
@@ -72,8 +83,12 @@ G.Render = (function () {
       ctx.transform(1, 0, -kx, 1, 0, 0);
       ctx.drawImage(g, -w / 2, -h, w, h);
       ctx.restore();
-    } else if (!sx || (sx === 1 && sy === 1)) {
-      ctx.drawImage(g, Math.round(px), Math.round(py));
+    } else if (plain) {
+      if (flipY) {   // (a ready-made upside-down picture: turning each one while drawing is slow)
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.drawImage(g, Math.round(px), flipY - Math.round(py) - ch);
+        ctx.setTransform(1, 0, 0, -1, 0, flipY);
+      } else ctx.drawImage(g, Math.round(px), Math.round(py));
     } else {
       const w = cw * sx, h = ch * sy;
       ctx.drawImage(g, Math.round(px + (cw - w) / 2), Math.round(py + ch - h), Math.round(w), Math.round(h));
@@ -202,14 +217,33 @@ G.Render = (function () {
     if (flip) { ctx.translate(0, (2 * VTOP + CFG.VIEW_ROWS) * ch); ctx.scale(1, -1); }
   }
   // Darkness over the play area but for a circle, r cells wide to each side, around world (wx, wy);
-  // a: how dark (1 = nothing is seen outside it). After setView, inside clipView.
-  function drawDark(wx, wy, r, a) {
+  // a: how dark (1 = nothing is seen outside it); flip: the view is upside down (the circle isn't: call
+  // it inside clipView(), after setView). The circle is painted once and then stamped, like the
+  // characters: a gradient over the whole screen in every frame is far too slow.
+  let hole = null;   // { key, c: its canvas }
+  function drawDark(wx, wy, r, a, flip) {
     if (!(a > 0)) return;
-    const [px, py] = toPx(wx, wy), R1 = Math.max(1, r * cw);
-    const g = ctx.createRadialGradient(px, py, R1 * 0.55, px, py, R1);
-    g.addColorStop(0, G.bgA(0)); g.addColorStop(1, G.bgA(Math.min(1, a)));
-    ctx.fillStyle = g;
-    ctx.fillRect(0, VTOP * ch, canvas.width, CFG.VIEW_ROWS * ch);
+    const R1 = Math.max(1, Math.round(r * cw)), key = R1 + K.bg;
+    if (!hole || hole.key !== key) {
+      const c = document.createElement('canvas'), x = c.getContext('2d');
+      c.width = c.height = 2 * R1;
+      const g = x.createRadialGradient(R1, R1, R1 * 0.55, R1, R1, R1);
+      g.addColorStop(0, G.bgA(0)); g.addColorStop(1, G.bgA(1));
+      x.fillStyle = g;
+      x.fillRect(0, 0, 2 * R1, 2 * R1);
+      hole = { key, c };
+    }
+    const p = toPx(wx, wy), W = canvas.width, top = VTOP * ch, end = top + CFG.VIEW_ROWS * ch;
+    const x0 = Math.round(p[0]) - R1, y0 = Math.round(flip ? top + end - p[1] : p[1]) - R1, x1 = x0 + 2 * R1, y1 = y0 + 2 * R1;
+    const ya = G.clamp(y0, top, end), yb = G.clamp(y1, top, end), xa = G.clamp(x0, 0, W), xb = G.clamp(x1, 0, W);
+    ctx.globalAlpha = Math.min(1, a);
+    ctx.fillStyle = K.bg;
+    ctx.fillRect(0, top, W, ya - top);        // above, below, left and right of the circle's square
+    ctx.fillRect(0, yb, W, end - yb);
+    ctx.fillRect(0, ya, xa, yb - ya);
+    ctx.fillRect(xb, ya, W - xb, yb - ya);
+    if (xb > xa && yb > ya) ctx.drawImage(hole.c, xa - x0, ya - y0, xb - xa, yb - ya, xa, ya, xb - xa, yb - ya);
+    ctx.globalAlpha = 1;
   }
 
   // Faint arrows drifting out of the room's exits.
@@ -251,13 +285,15 @@ G.Render = (function () {
   // look: a 'look' cosmetic; (bx, by): the device pixel of the @'s bottom middle; color: its color.
   // o: { sx, sy, kx: the @'s squash, stretch and slant; facing: 1 or -1; alpha; size: 1 in a
   // level (bigger in the Cosmetics screen's preview); t: seconds, for animated ones }
+  const MIRRORED = { '(': ')', ')': '(', '<': '>', '>': '<', '/': '\\', '\\': '/', '[': ']', ']': '[' };
   function lookPx(look, bx, by, color, o) {
     if (!look) return;
     const size = o.size || 1, sx = o.sx || 1, sy = o.sy || 1, kx = o.kx || 0;
     const m = look.mirror && o.facing < 0 ? -1 : 1;
     const put = (q) => {
       if (!q || typeof q.ch !== 'string' || !q.ch) return;
-      const qc = G.visibleColor(q.color || color);
+      const qc = q.color || color;
+      const chr = (m < 0 && MIRRORED[q.ch]) || q.ch;   // (else a hat made of / and \ stands on its head)
       const s = (q.s || 1) * size;
       let dx = (q.x || 0) * m * (cw / C) * size * sx;
       const dy = (q.y || 0) * (ch / C) * size * sy;
@@ -270,12 +306,12 @@ G.Render = (function () {
         ctx.translate(Math.round(bx + dx), Math.round(by + dy));
         ctx.transform(1, 0, -k, 1, 0, 0);
         ctx.rotate(q.r * m * Math.PI / 180);
-        ctx.drawImage(glyph(q.ch, qc), -w / 2, -h / 2, w, h);
+        ctx.drawImage(glyph(chr, qc), -w / 2, -h / 2, w, h);
         ctx.restore();
         return;
       }
       // glyphPx scales and slants around the cell's bottom middle: put the part's middle at (bx + dx, by + dy)
-      glyphPx(q.ch, qc, bx + dx - cw / 2, by + dy + ch * s * sy / 2 - ch, o.alpha, s * sx, s * sy, k);
+      glyphPx(chr, qc, bx + dx - cw / 2, by + dy + ch * s * sy / 2 - ch, o.alpha, s * sx, s * sy, k);
     };
     try {
       for (const q of look.parts || []) put(q);
@@ -300,7 +336,7 @@ G.Render = (function () {
     for (const q of list) {
       if (q.dead) continue;           // like your own @: the death burst shows instead
       const x = q.drawX(a), y = q.drawY(a);
-      const look = G.visibleColor(q.tired && G.tiredFlash(tick) ? K.playerTired : (q.look || q.color));
+      const look = q.tired && G.tiredFlash(tick) ? K.playerTired : (q.look || q.color);
       cell(x + 3 - C / 2, y + 7 - C, '@', look, al, q.sx || 1, q.sy || 1, q.lean || 0);
       const cos = q.cos && q.cos.s && G.Cosmetics.get(q.cos.a, 'look');
       if (cos) {
@@ -308,9 +344,8 @@ G.Render = (function () {
         G.Render.drawLook(cos, x + 3, y + 7, color, { sx: q.sx, sy: q.sy, kx: q.lean, facing: q.facing, alpha: al, t: tick });   // (through G.Render: tests watch it)
       }
       const top = cos ? G.Cosmetics.top(cos) : 0;
-      label(x + 3, y - 1.5 - C - top, [[q.name.slice(0, 12), G.visibleColor(q.color)]], al * 0.8125, 0.6);
-      if (q.cos && q.cos.p && G.Cosmetics.drawPet) G.Cosmetics.drawPet(q, q.cos.p, x + 3, y + 7, { color: q.cos.s || q.color, facing: q.facing, alpha: al, t: tick });
-      if (G.Party) G.Party.drawEmote(q.id, x + 3, y - 1.5 - 1.8 * C - top, al);
+      label(x + 3, y - 1.5 - C - top, [[q.name.slice(0, 12), q.color]], al * 0.8125, 0.6);
+            if (G.Party) G.Party.drawEmote(q.id, x + 3, y - 1.5 - 1.8 * C - top, al);
     }
   }
 
@@ -322,6 +357,7 @@ G.Render = (function () {
     const room = o.room;
     const a = o.alpha == null ? 1 : o.alpha;
     clipView(o.flip);
+    flipY = o.flip ? (2 * VTOP + CFG.VIEW_ROWS) * ch : 0;
     ink = o.ink || null;
     setView(o.camX, o.camY, o.ox, o.oy);
     drawBackground(room, o.time || 0);
@@ -349,23 +385,21 @@ G.Render = (function () {
     if (p && p.state !== 'dead' && !o.hidePlayer) {
       const px = p.drawX ? p.drawX(a) : p.x, py = p.drawY ? p.drawY(a) : p.y;
       const lean = p.drawLean ? p.drawLean(a) : 0;
-      cell(px + p.w / 2 - C / 2, py + p.h - C, '@', G.visibleColor(p.color(o.world)), 1, p.sx, p.sy, lean);
+      cell(px + p.w / 2 - C / 2, py + p.h - C, '@', p.color(o.world), 1, p.sx, p.sy, lean);
       // your cosmetic (Cosmetics > On your @): the secondary color, the primary once the dash is used up
       const St = G.Settings || G.DEFAULT_SETTINGS;
       const color = G.Cosmetics.lookColor(p.dashes <= 0, St.color, St.dashColor);
       G.Render.drawLook(G.Cosmetics.equipped('look'), px + p.w / 2, py + p.h, color, { sx: p.sx, sy: p.sy, kx: lean, facing: p.facing, t: o.time || 0 });
-      const pet = G.Cosmetics.drawPet && G.Cosmetics.equipped('pet');
-      if (pet) G.Cosmetics.drawPet(p, pet.id, px + p.w / 2, py + p.h, { color: St.dashColor, facing: p.facing, alpha: 1, t: o.time || 0 });
     }
     if (o.fx) {
       for (const q of o.fx.list) {
         const al = q.fade ? Math.max(0, q.life / q.max) : 1;
         const qx = q.px + (q.x - q.px) * a, qy = q.py + (q.y - q.py) * a;
-        cell(qx - C / 2, qy - C / 2, q.ch, G.visibleColor(q.color), q.trail ? al * 0.6 : al, q.sx, q.sy);
+        cell(qx - C / 2, qy - C / 2, q.ch, q.color, q.trail ? al * 0.6 : al, q.sx, q.sy);
       }
     }
     if (o.over) o.over(a);
-    ink = null;
+    ink = null; flipY = 0;
     ctx.restore();
   }
 

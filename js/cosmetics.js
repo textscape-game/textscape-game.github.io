@@ -6,8 +6,8 @@
 // Items and checks are data that may be wrong: whatever throws is logged and left out, and never
 // stops the game.
 G.Cosmetics = (function () {
-  const SLOTS = { look: 'look', death: 'deathFx', trail: 'trailFx', spawn: 'spawnFx', dust: 'dustFx', pet: 'pet', theme: 'theme' };   // slot -> its setting
-  const WIRE = { look: 'a', death: 'd', trail: 't', dust: 'u', spawn: 'r', pet: 'p' };   // slot -> its letter online (a theme is only on your own screen)
+  const SLOTS = { look: 'look', death: 'deathFx', trail: 'trailFx', spawn: 'spawnFx', dust: 'dustFx' };   // slot -> its setting
+  const WIRE = { look: 'a', death: 'd', trail: 't', dust: 'u', spawn: 'r' };   // slot -> its letter online
   let unlocks = null;     // achievement id -> when (ms), as stored
   let bought = null;      // item id -> when (ms), as stored
   let fresh = [];         // ids of achievements earned since takeNew()
@@ -119,7 +119,6 @@ G.Cosmetics = (function () {
     }
     const won = items().filter(x => x.unlock && got.includes(x.unlock));
     if (got.length) G.Store.set('unlocks', stored());
-    if (won.some(x => x.slot === 'theme')) applyTheme();   // (chosen before it was yours, e.g. by an import)
     return won;
   }
   // the achievements earned since the last call (also at boot), for the popup that names them
@@ -141,11 +140,7 @@ G.Cosmetics = (function () {
     return n;
   }
   const merge = (raw) => mergeIds(raw, stored(), 'unlocks', (id) => !!achievement(id));
-  function mergeBought(raw) {
-    const n = mergeIds(raw, purchases(), 'bought', (id) => price(id) > 0);
-    applyTheme();   // (an import has set the settings and the unlocks by now: G.SaveFile.apply)
-    return n;
-  }
+  const mergeBought = (raw) => mergeIds(raw, purchases(), 'bought', (id) => price(id) > 0);
 
   // ---------- wearing ----------
   // the one you wear: your choice if it's known and yours, else the slot's default
@@ -158,16 +153,7 @@ G.Cosmetics = (function () {
     if (!c || !owned(c)) return false;
     G.Settings[SLOTS[slot]] = c.id;
     G.saveSettings();
-    if (slot === 'theme') applyTheme();
     return true;
-  }
-  // The screen's colors: the theme you wear, or the one given (the Cosmetics screen, looking through
-  // them). applied(): the id of the one on the screen now.
-  let applied = null;
-  function applyTheme(c) {
-    c = c || equipped('theme');
-    applied = c ? c.id : null;
-    if (G.useTheme) G.useTheme(c && c.colors);
   }
   // how far you are with an achievement: [done, total], or null if it isn't counted
   function progress(a) {
@@ -197,54 +183,6 @@ G.Cosmetics = (function () {
       for (const q of look.parts || []) t = Math.max(t, -(q.y || 0) + (q.s || 1) * G.CFG.CELL / 2 - G.CFG.CELL);
     } catch (e) { report('look ' + look.id, e); }
     return t;
-  }
-
-  // ---------- pets ----------
-  // A pet follows whoever has it: it swings to the side they come from and catches up smoothly, by
-  // time (the same at any frame rate). While it crosses over to the other side it fades, so it never
-  // hides an @. Its place is kept for each `who` (a new life or room is a new object: it starts beside it).
-  const FLIP = { '(': ')', ')': '(', '<': '>', '>': '<', '/': '\\', '\\': '/', '[': ']', ']': '[' };
-  const PET = { SIDE: 10, SPEED: 7, TURN: 0.2, FAR: 90 };   // world units, 1/s, s, world units
-  const walks = new WeakMap();
-  const part = {};
-  let shownPet = null, petFace = 1;
-  // the pet as something G.Render.drawLook and lookPx can draw: its parts, turned the way it looks
-  const petLook = {
-    id: 'pet', mirror: true,
-    draw(put, t) {
-      const one = (q) => {
-        Object.assign(part, { x: 0, y: 0, s: 1, k: 0, r: 0, color: undefined }, q);
-        if (petFace < 0 && FLIP[part.ch]) part.ch = FLIP[part.ch];
-        if (part.color) part.color = G.visibleColor(part.color);   // (on a light theme)
-        put(part);
-      };
-      for (const q of shownPet.parts || []) one(q);
-      if (shownPet.draw) shownPet.draw(one, t);
-    },
-  };
-  function asLook(pet, face) { shownPet = pet; petFace = face < 0 ? -1 : 1; return petLook; }
-
-  function drawPet(who, petId, x, y, o) {
-    const pet = get(petId, 'pet');
-    if (!pet || !who || (!pet.parts && !pet.draw) || !isFinite(x) || !isFinite(y)) return;
-    const face = o.facing < 0 ? -1 : 1, t = o.t || 0;
-    let w = walks.get(who);
-    if (!w || Math.abs(w.x - x) > PET.FAR || Math.abs(w.y - y) > PET.FAR) {
-      w = { x: x - face * PET.SIDE, y, side: -face, face, turn: 0, t };
-      walks.set(who, w);
-    }
-    const dt = G.clamp(t - w.t, 0, 0.1);
-    w.t = t;
-    // which side it stays on: behind you, once you have faced that way for a moment
-    w.turn = w.side === face ? w.turn + dt : 0;
-    if (w.turn > PET.TURN) { w.side = -face; w.turn = 0; }
-    const k = 1 - Math.exp(-dt * PET.SPEED), dx = (x + w.side * PET.SIDE - w.x) * k;
-    w.x += dx; w.y += (y - w.y) * k;
-    if (dt > 0) w.face = Math.abs(dx / dt) > 12 ? Math.sign(dx) : -w.side;
-    const near = Math.max(Math.abs(w.x - x) / 8, Math.abs(w.y - y) / 10);   // (1: just clear of the @)
-    const alpha = (o.alpha == null ? 1 : o.alpha) * 0.9 * G.clamp(near * 1.6 - 0.6, 0.12, 1);
-    const up = (pet.up || 0) + (pet.bob || 0) * Math.sin(t * (pet.pace || 2));
-    G.Render.drawLook(asLook(pet, w.face), w.x, w.y - up, G.visibleColor(o.color), { facing: w.face, alpha, t });
   }
 
   // ---------- effects ----------
@@ -307,13 +245,11 @@ G.Cosmetics = (function () {
     get, list, unlocked: owned, owned, earned, price, income, balance, buy,
     check, takeNew, merge, mergeBought, equipped, equip, howTo, lookColor, top,
     death, spawn, trail, dashBurst, dust, wire, fromWire, report, achievement, progress,
-    drawPet, asLook, applyTheme, applied: () => applied,
     all: () => Object.assign({}, stored()),
     bought: () => Object.assign({}, purchases()),
     forget() {   // (tests)
       unlocks = {}; bought = {}; fresh = [];
       G.Store.set('unlocks', unlocks); G.Store.set('bought', bought);
-      applyTheme();
     },
   };
 })();

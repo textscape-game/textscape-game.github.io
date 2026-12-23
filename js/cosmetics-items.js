@@ -26,7 +26,8 @@
 //       color (optional): a fixed color instead.
 //       Parts move with the @: they squash, stretch and lean with it. A character's own ink is not
 //       in the middle of its cell: ' and ^ sit high, . , and _ low; allow for it in y.
-//     mirror: true flips it to the side the @ faces (for one-sided things: x and k change sign).
+//     mirror: true flips it to the side the @ faces (for one-sided things: x and k change sign, and
+//       brackets, slashes, < and > swap).
 //     draw(put, t) (optional, for anything fancier): called every frame; put(part) draws one part
 //       as above; t: seconds, for animation. Keep it calm, and reuse the part objects. Give `top`
 //       too (world units it reaches above the @'s cell), so other players' name tags make room.
@@ -40,13 +41,6 @@
 //   Over within 0.6 s.
 // slot 'dust': puff(fx, x, y, n, dirX, col): jumps, landings and walls; (x, y) is where the dust
 //   comes from. n = 1 to 8: at most n particles, life at most 0.7. dirX: which way it is kicked.
-// slot 'pet': a small creature that follows you (js/cosmetics.js moves it). About 0.7 of the @'s size.
-//   parts, or draw(put, t), as for a look, drawn facing right around its own bottom middle (y up is
-//   negative); it is turned by itself: x, k, r and brackets, < > and slashes swap sides. A part
-//   without a color has your secondary color. up: how high it floats; bob, pace: how far and how
-//   fast it bobs up and down.
-// slot 'theme': colors: what G.useTheme (js/config.js) takes; null: the usual ones. Made with
-//   palette() below. local-tests/t_cos2.js checks that text can be read and dangers stand out.
 //
 // Effects are decoration: nothing that hides spikes for long or looks like a hazard (^ v < > X in
 // red), a crystal or a collectible you could pick up.
@@ -137,55 +131,26 @@ G.COSMETICS = (function () {
   const pole = { ch: '|', x: 0, y: -9.4, s: 0.7, color: '#c3ccda' }, cloth = { ch: '~', x: 1.9, y: -11, s: 0.75 }, cloth2 = { ch: '~', x: 1.9, y: -9.8, s: 0.75 };
   function flag(put, t) {
     cloth.k = cloth2.k = Math.sin(t * 2.5) * 0.25;
+    cloth.x = cloth2.x = 2.3 - cloth.k * 4.5;   // (the slant moves it: it stays on its pole)
     put(pole); put(cloth); put(cloth2);
   }
 
-  // ---------- pets (the parts that move) ----------
-  const batBody = { ch: 'o', x: 0, y: -2.4, s: 0.5, color: '#a58be0' }, batEars = { ch: '"', x: 0, y: -4, s: 0.32, color: '#a58be0' };
-  const wingL = { ch: '/', x: -2.4, y: -2.8, s: 0.5, color: '#8a72c4' }, wingR = { ch: '\\', x: 2.4, y: -2.8, s: 0.5, color: '#8a72c4' };
-  function bat(put, t) {
-    const w = Math.sin(t * 7);
-    wingL.r = 25 + w * 28; wingR.r = -25 - w * 28;
-    put(wingL); put(wingR); put(batBody); put(batEars);
+  // the moon goes around you: it isn't drawn while it is behind the @
+  const moonParts = [{ ch: 'o', x: 0, y: 0, s: 0.5, color: '#f2efdc' }, { ch: '.', x: 0, y: 0, s: 0.45, color: '#8f97ab' }];
+  function moon(put, t) {
+    const [m, dot] = moonParts, a = t * 1.7, near = Math.sin(a);   // near: 1 in front of you, -1 behind
+    m.x = Math.cos(a) * 6.8; m.y = -4 + near * 1.7; m.s = 0.5 + near * 0.12;
+    if (near < 0 && Math.abs(m.x) < 4.2) return;
+    put(m);
+    dot.x = m.x - Math.cos(a) * 2.4 * Math.sign(near || 1); dot.y = m.y - 1.2;
+    if (Math.abs(dot.x) > 4.6) put(dot);
   }
-  const beeParts = [{ ch: '(', x: -1.9, y: -2, s: 0.45, color: '#ffd84d' }, { ch: '|', x: -0.7, y: -2, s: 0.4, color: '#a8842a' },
-    { ch: '|', x: 0.4, y: -2, s: 0.4, color: '#ffd84d' }, { ch: ')', x: 1.6, y: -2, s: 0.45, color: '#ffd84d' }];
-  const beeWing = { ch: 'v', x: 0, y: -4.4, s: 0.45, color: '#d6f0ff' };
-  function bee(put, t) {
-    for (const q of beeParts) put(q);
-    beeWing.k = Math.sin(t * 16) * 0.3; put(beeWing);
-  }
-  const fishParts = [{ ch: '(', x: 0.2, y: -2.4, s: 0.62, color: '#6cc8f0' }, { ch: ')', x: 2, y: -2.4, s: 0.62, color: '#6cc8f0' },
-    { ch: "'", x: 1.8, y: -2, s: 0.4, color: WHITE }], fin = { ch: '>', x: -2.3, y: -2.4, s: 0.5, color: '#ffb067' };
-  function fish(put, t) {
-    for (const q of fishParts) put(q);
-    fin.k = Math.sin(t * 5) * 0.25; put(fin);
-  }
-  const wispCore = { ch: 'o', x: 0, y: -3, s: 0.5, color: '#d8f4ff' };
-  const wispTail = [0, 1, 2].map(() => ({ ch: '.', x: 0, y: 0, s: 0.4, color: '#8fd8ff' }));
-  function wisp(put, t) {
-    put(wispCore);
-    wispTail.forEach((q, i) => {   // sparks that sink away behind it
-      const u = (t * 0.7 + i / 3) % 1;
-      q.x = -u * 4 + Math.sin(t * 2 + i * 2) * 0.5; q.y = -3 + u * 3.4; q.s = 0.5 * (1 - u) + 0.08;
-      put(q);
-    });
-  }
-
-  // ---------- themes ----------
-  // A theme's colors from its main ones: the quiet shades in between are mixed. (In more: any other name.)
-  function palette(main, more) {
-    const [bg, wall, text, textDim, accent, accent2, spike, platform, crumble, spring, collectible, exit, checkpoint, key, mover, switchA, switchB] = main.split(' ');
-    const light = G.luminance(bg) > 0.3, dim = (c, k) => G.mixColor(bg, c, k);
-    return Object.assign({
-      bg, wall, text, textDim, accent, accent2, spike, platform, crumble, spring, collectible, exit, checkpoint, key, mover, switchA, switchB,
-      bgDot: dim(wall, 0.4), wallInner: dim(wall, 0.38), box: dim(wall, 0.65), dust: dim(wall, 0.8),
-      crumbleShake: G.mixColor(crumble, text, 0.45), crumbleGone: dim(crumble, 0.3), collectibleGhost: dim(collectible, 0.45),
-      checkpointOff: dim(checkpoint, 0.45), door: collectible, moverTrack: dim(mover, 0.5), signText: G.mixColor(text, wall, 0.12),
-      playerTired: spike, warn: collectible, error: spike, good: checkpoint, gold: spring,
-      editorDot: dim(wall, 0.15), editorOutside: G.mixColor(bg, '#000000', light ? 0.12 : 0.4), editorEdge: dim(wall, 0.35),
-      editorHover: light ? 'rgba(0,0,0,0.08)' : 'rgba(255,255,255,0.08)',
-    }, more);
+  // a scarf: around the neck, its two ends in the wind behind you
+  const scarfParts = [{ ch: '=', x: -1.7, y: -0.9, s: 0.62 }, { ch: '=', x: 1.7, y: -0.9, s: 0.62 }];
+  const scarfEnds = [0, 1, 2, 3].map(i => ({ ch: '~', x: -4.4 - i * 2.1, y: 0, s: 0.72 - i * 0.08 }));
+  function scarf(put, t) {
+    for (const q of scarfParts) put(q);
+    scarfEnds.forEach((q, i) => { q.y = -1.3 - i * 0.35 + Math.sin(t * 5 - i * 1.1) * (0.25 + i * 0.3); put(q); });
   }
 
   return [
@@ -246,6 +211,14 @@ G.COSMETICS = (function () {
       parts: [{ ch: '(', x: -2.5, y: -8.5, s: 0.55, color: '#ff9a3d' }, { ch: ')', x: 2.5, y: -8.5, s: 0.55, color: '#ff9a3d' },
         { ch: '(', x: -0.9, y: -8.5, s: 0.55, color: '#ffb868' }, { ch: ')', x: 0.9, y: -8.5, s: 0.55, color: '#ffb868' }, { ch: ',', x: 0.2, y: -11.7, s: 0.5, color: '#6fc05a' }] },
     { id: 'cake', slot: 'look', name: 'Birthday Cake', desc: 'Textscape is one year older.', unlock: 'birthday', top: 5, draw: cake },
+    { id: 'shades', slot: 'look', name: 'Shades', desc: 'Too cool for spikes.', unlock: null, price: 2,
+      parts: [{ ch: 'D', x: -1.8, y: -4.3, s: 0.55, r: 90 }, { ch: 'D', x: 1.8, y: -4.3, s: 0.55, r: 90 },
+        { ch: '-', x: 0, y: -4.9, s: 0.5 }, { ch: '-', x: -3.6, y: -4.9, s: 0.4 }, { ch: '-', x: 3.6, y: -4.9, s: 0.4 }] },
+    { id: 'scarf', slot: 'look', name: 'Scarf', desc: 'Always a little wind, just for you.', unlock: null, price: 3, mirror: true,
+      top: 0, draw: scarf },
+    { id: 'mustache', slot: 'look', name: 'Mustache', desc: 'Grown overnight.', unlock: null, price: 1,
+      parts: [{ ch: '(', x: -2.3, y: -2.2, s: 0.4, r: 80 }, { ch: '(', x: 2.3, y: -2.2, s: 0.4, r: 100 }] },
+    { id: 'moon', slot: 'look', name: 'Moon', desc: 'You went so high that it followed you.', unlock: 'climb150', top: 0, draw: moon },
 
     // ---------- death effects ----------
     { id: 'classic', slot: 'death', name: 'Classic', desc: 'A burst of @s.', unlock: null,
@@ -422,6 +395,47 @@ G.COSMETICS = (function () {
         }
       } },
 
+    { id: 'tombstone', slot: 'death', name: 'Tombstone', desc: 'Here lies an @. Again.', unlock: null, price: 2,
+      burst(fx, x, y, col) {
+        const grey = '#aab3c5', rows = [' .-. ', '/   \\', '|RIP|', '|   |'];
+        rows.forEach((row, j) => {   // it rises out of the ground, then stands there
+          for (let i = 0; i < 5; i++) {
+            if (row[i] === ' ') continue;
+            const up = 22, drag = 9;   // (it slows down to a stop after up units)
+            fx.add({ x: x + (i - 2) * 6, y: y - 21 + j * 8 + up, vy: -up * drag, drag, life: 1.05, ch: row[i], color: 'RIP'.includes(row[i]) ? col.look : grey });
+          }
+        });
+        for (let i = 0; i < 12; i++) {   // the dirt
+          fx.add({ x: x + rnd(-15, 15), y: y + 6, vx: rnd(-50, 50), vy: -rnd(40, 110), g: 420, drag: 1, life: rnd(0.35, 0.6),
+            ch: pick([',', '.', "'"]), color: i % 2 ? '#a08a6a' : '#7d6a50' });
+        }
+      } },
+    { id: 'abducted', slot: 'death', name: 'Abducted', desc: 'They only wanted the @.', unlock: null, price: 3,
+      burst(fx, x, y, col) {
+        const top = y - 34, ship = (ox, oy, ch, color, k) => {   // it hovers, then is gone sideways (drag below 0: a slow start)
+          fx.add(mini(k || 1, { x: x + ox, y: top + oy, life: 0.6, fade: false, ch, color }));
+          fx.add(mini(k || 1, after({ x: x + ox, y: top + oy, color }, 0.6, 0.02, [ch])));
+          fx.add(mini(k || 1, after({ x: x + ox - 45 * 0.62, y: top + oy + 12 * 0.62, vx: 45, vy: -12, color, fade: false }, 0.62, 0.35, [ch, ch, ch, '.'])));
+        };
+        [[-13, '<'], [-7, '='], [0, '='], [7, '='], [13, '>']].forEach(([ox, ch]) => ship(ox, 0, ch, '#b9c4da'));
+        ship(0, -5, 'n', '#8fe8ff', 0.9);
+        for (let j = 1; j <= 4; j++) {   // the beam, wider at the bottom
+          for (let k = -1; k <= 1; k += 2) fx.add({ x: x + k * (3 + j * 1.8), y: top + j * 8, life: 0.55, fade: false, chars: j % 2 ? [':', '.', ':', '.', ':'] : ['.', ':', '.', ':', '.'], ch: ':', color: '#9dff9a' });
+        }
+        for (let i = 0; i < 3; i++) fx.add(mini(1 - i * 0.2, { x, y: y + i * 6, vy: -62, life: 0.5 + i * 0.03, fade: false, chars: i ? ['.', ':', '.'] : ['@', '@', '@', 'o'], ch: '@', color: i ? WHITE : col.look }));
+      } },
+    { id: 'meltdown', slot: 'death', name: 'Meltdown', desc: 'That one was a bit much.', unlock: 'dailyhard',
+      burst(fx, x, y, col) {
+        fx.add({ x, y, vy: 9, life: 0.5, ch: '@', chars: ['@', '@', 'a', 'o', '_'], color: col.look, fade: false });
+        for (let i = 0; i < 9; i++) {   // drips, each with a thinning tail above it
+          const dx = (i - 4) * 2.6 + rnd(-0.6, 0.6), g = rnd(45, 150), wait = rnd(0, 0.2), c = i % 3 ? col.look : col.secondary;
+          for (let j = 0; j < 3; j++) {
+            fx.add(mini(1 - j * 0.2, after({ x: x + dx, y: y + 2 - j * 3, vy: 6 - j * 2, g: g * (1 - j * 0.18), color: c }, wait, 0.8, j ? ['|', ':', '.'] : ['o', 'o', 'o', '.'])));
+          }
+        }
+        for (let i = 0; i < 6; i++) fx.add(mini(0.8, after({ x: x + (i - 2.5) * 5, y: y + 5, vx: (i - 2.5) * 5, color: col.primary }, 0.45, 0.5, ['_', '_', '.'])));   // the puddle
+      } },
+
     // ---------- dash trails ----------
     // (echo has no function: the engine's own fading copies of your @ are what you get without one)
     { id: 'echo', slot: 'trail', name: 'Echo', desc: 'Fading copies of your @.', unlock: null },
@@ -569,6 +583,31 @@ G.COSMETICS = (function () {
         }
       } },
 
+    { id: 'glitch', slot: 'trail', name: 'Glitch', desc: 'Your outline is out of sync.', unlock: null, price: 2,
+      trail(fx, p, col, i) {
+        const [dx, dy] = heading(p.dx, p.dy), flat = !dx && !dy, off = i % 2 ? 3.2 : 5;
+        const nx = flat ? 1 : -dy, ny = (flat ? 0 : dx) * FLAT;   // across the dash: one color to each side
+        const o = { ch: '@', life: 0.36, sx: p.sx || 1, sy: p.sy || 1 };
+        fx.add(Object.assign({ x: p.x + nx * off, y: p.y + ny * off, color: '#ff4fd8' }, o));
+        fx.add(Object.assign({ x: p.x - nx * off, y: p.y - ny * off, color: '#4ff0ff' }, o));
+        fx.add(mini(0.8, { x: p.x + rnd(-9, 9), y: p.y + rnd(-7, 7), life: 0.16, ch: pick('=-#%'), color: WHITE }));
+      } },
+    { id: 'quicksilver', slot: 'trail', name: 'Quicksilver', desc: 'A silver line behind every dash.', unlock: 'silverall',
+      trail(fx, p, col, i) {
+        const [dx, dy] = heading(p.dx, p.dy);
+        fx.add({ x: p.x - dx * 2, y: p.y - dy * 2, life: 0.5, chars: ['@', 'O', 'O', 'o', 'o', '.'], color: i % 2 ? '#c3ccda' : '#8f9bb3' });
+        fx.add({ x: p.x - dx * 6, y: p.y - dy * 6, life: 0.46, chars: ['O', 'O', 'o', 'o', '.'], color: '#e8eef8' });   // (half way: one solid line)
+        fx.add(after({ x: p.x + rnd(-3, 3), y: p.y - 3, color: WHITE }, rnd(0.08, 0.24), 0.16, ['+', '*', '+', '.']));   // a glint runs along it
+      } },
+    { id: 'aurora', slot: 'trail', name: 'Aurora', desc: 'Northern lights at any time of day.', unlock: 'daily15',
+      trail(fx, p, col, i) {
+        const sway = Math.sin(i * 0.9) * 2.5, hues = ['#6dffb0', '#58e0d8', '#a98bff'];
+        for (let k = 0; k < 3; k++) {   // a curtain: green at the bottom, violet and thin at the top
+          fx.add({ x: p.x + sway * (k + 1) * 0.5, y: p.y + 3 - k * 6.5 + sway, vx: (i % 2 ? 5 : -5) * k, vy: -5 - k * 3, life: 0.6 - k * 0.06,
+            chars: [['|', '|', '|', ':'], ['|', '|', ':', '.'], [':', ':', "'", '.']][k], color: hues[k] });
+        }
+      } },
+
     // ---------- respawn effects ----------
     // (plain has no function: you just appear)
     { id: 'plain', slot: 'spawn', name: 'Plain', desc: 'You simply appear.', unlock: null },
@@ -654,6 +693,44 @@ G.COSMETICS = (function () {
         fx.add(after({ x, y: y - 20, color: GOLD }, 0.12, 0.36, ['*', 'o', '.']));   // the bell
       } },
 
+    { id: 'portal', slot: 'spawn', name: 'Portal', desc: 'You took the short way.', unlock: null, price: 2,
+      spawn(fx, x, y, col) {
+        const n = 18;   // a thin line opens into an oval, lets you out and closes again
+        for (let i = 0; i < n; i++) {
+          const a = (i / n) * TAU, w = Math.cos(a) * 15, h = Math.sin(a) * 23 * FLAT, color = i % 2 ? col.secondary : col.primary;
+          const ch = Math.abs(Math.cos(a)) < 0.35 ? '-' : (Math.cos(a) > 0) ? ')' : '(';
+          fx.add({ x, y: y - 1 + h, vx: w / 0.2, life: 0.2, fade: false, ch, color });
+          fx.add(after({ x: x + w * 2.1, y: y - 1 + h, vx: -w / 0.2 , color, fade: false }, 0.22, 0.2, [ch]));
+        }
+        for (let i = 0; i < 6; i++) fx.add(after({ x: x + rnd(-8, 8), y: y + rnd(-12, 10), vy: -20, color: WHITE }, rnd(0.1, 0.3), 0.22, ['+', '.', '.']));
+      } },
+    { id: 'sunrise', slot: 'spawn', name: 'Sunrise', desc: 'Thirty mornings, and here is another.', unlock: 'daily30',
+      spawn(fx, x, y) {
+        fx.add({ x, y: y + 6, vy: -70, drag: 5, life: 0.55, ch: 'O', sx: 2.6, sy: 2.6, color: '#ffb54d' });   // the sun comes up behind you
+        for (let i = 0; i < 9; i++) {   // rays, one after another from the middle out
+          const a = -Math.PI / 2 + (i - 4) * 0.36, cx = Math.cos(a), cy = Math.sin(a), wait = 0.08 + Math.abs(i - 4) * 0.035;
+          for (let j = 0; j < 2; j++) {
+            const r = 21 + j * 8, v = 28;
+            fx.add(after({ x: x + cx * (r - v * wait), y: y - 6 + cy * (r - v * wait) * FLAT * 1.4, vx: cx * v, vy: cy * v * FLAT * 1.4, color: j ? '#ff8f5a' : '#ffd36b' }, wait, 0.3,
+              [Math.abs(cx) < 0.3 ? '|' : Math.abs(cx) > 0.8 ? '-' : cx > 0 ? '/' : '\\', '.', '.']));
+          }
+        }
+        for (let i = -3; i <= 3; i++) fx.add({ x: x + i * 8, y: y + 7, life: 0.5, ch: '_', color: i % 2 ? '#ff8f5a' : '#ff6b7d' });   // the horizon
+      } },
+    { id: 'decrypt', slot: 'spawn', name: 'Decrypt', desc: 'Access granted.', unlock: 'codesall',
+      spawn(fx, x, y, col) {
+        const any = '#$%&+=?!0123456789abcdefxyz';
+        for (let r = -1; r <= 1; r++) {   // a block of noise; the letters further out give up first
+          for (let c = -3; c <= 3; c++) {
+            const far = Math.abs(c) + Math.abs(r) * 1.5, chars = Array.from({ length: Math.max(2, Math.round(10 - far * 1.7)) }, () => pick(any));
+            if (!far) continue;
+            chars.push('.');
+            fx.add({ x: x + c * 8, y: y + r * 8, life: chars.length * 0.048, ch: chars[0], chars, fade: false, color: r ? col.secondary : (c % 2 ? col.primary : WHITE) });
+          }
+        }
+        fx.add(after({ x: x - 13, y, vx: 0, color: WHITE, fade: false }, 0.42, 0.14, ['[', '['])); fx.add(after({ x: x + 13, y, color: WHITE, fade: false }, 0.42, 0.14, [']', ']']));
+      } },
+
     // ---------- jump and landing dust ----------
     // (puff has no function: the engine's own dust is what you get without one)
     { id: 'puff', slot: 'dust', name: 'Puff', desc: 'A little dust.', unlock: null },
@@ -714,41 +791,22 @@ G.COSMETICS = (function () {
         }
       } },
 
-    // ---------- pets ----------
-    { id: 'nopet', slot: 'pet', name: 'None', desc: 'You travel alone.', unlock: null },
-    { id: 'snail', slot: 'pet', name: 'Snail', desc: 'Keeps up somehow.', unlock: null, price: 2,
-      parts: [{ ch: '_', x: -1.2, y: -2.9, s: 0.7, color: '#a9cf8a' }, { ch: '_', x: 1.4, y: -2.9, s: 0.7, color: '#a9cf8a' },
-        { ch: '6', x: -1, y: -3.1, s: 0.62, color: '#d9a066' }, { ch: 'Y', x: 3.2, y: -2.6, s: 0.45, color: '#a9cf8a' }] },
-    { id: 'duck', slot: 'pet', name: 'Duck', desc: 'Has opinions about water.', unlock: null, price: 2, up: 0.3, bob: 0.3, pace: 3,
-      parts: [{ ch: 'D', x: -0.6, y: -1.7, s: 0.62, r: 90, color: '#ffe27a' }, { ch: 'o', x: 1.7, y: -4, s: 0.5, color: '#ffe27a' },
-        { ch: '-', x: 3.6, y: -3.7, s: 0.35, color: '#ff9f43' }] },
-    { id: 'bee', slot: 'pet', name: 'Bee', desc: 'Busy, but never too busy for you.', unlock: null, price: 2, up: 4, bob: 1.1, pace: 3.2, draw: bee },
-    { id: 'cat', slot: 'pet', name: 'Cat', desc: 'Follows you. Would never admit it.', unlock: null, price: 3,
-      parts: [{ ch: 'n', x: -0.6, y: -2.1, s: 0.62, color: '#e0b080' }, { ch: 'o', x: 2, y: -3.7, s: 0.5, color: '#e0b080' },
-        { ch: '"', x: 2, y: -4.5, s: 0.42, color: '#e0b080' }, { ch: ')', x: -3, y: -3.4, s: 0.45, color: '#e0b080' }] },
-    { id: 'fish', slot: 'pet', name: 'Air Fish', desc: 'Nobody told it about water.', unlock: 'daily15', up: 2.5, bob: 1, pace: 1.8, draw: fish },
-    { id: 'bat', slot: 'pet', name: 'Bat', desc: 'Likes it high up.', unlock: 'climb150', up: 4.5, bob: 0.9, pace: 2.2, draw: bat },
-    { id: 'robot', slot: 'pet', name: 'Robot', desc: 'Beep. It finds you impressive.', unlock: 'dailyhard', up: 0.8, bob: 0.4, pace: 1.6,
-      parts: [{ ch: '[', x: -1.6, y: -2.9, s: 0.58, color: '#b9c4da' }, { ch: ']', x: 1.6, y: -2.9, s: 0.58, color: '#b9c4da' },
-        { ch: ':', x: 0.4, y: -3, s: 0.5, r: 90, color: '#5ff1ff' }, { ch: "'", x: 0, y: -5.2, s: 0.45, color: '#ffcc33' }] },
-    { id: 'wisp', slot: 'pet', name: 'Wisp', desc: 'It heard you typing.', unlock: 'codesall', up: 3, bob: 1.2, pace: 1.5, draw: wisp },
+    { id: 'splash', slot: 'dust', name: 'Splash', desc: 'Straight through the puddle.', unlock: null, price: 1,
+      puff(fx, x, y, n, dirX) {
+        for (let i = 0; i < n; i++) {   // drops, up and out to both sides
+          const way = i % 2 ? 1 : -1;
+          mote(fx, x, y, dirX, { x: x + way * rnd(0, 3), vx: way * rnd(25, 65) + (dirX || 0) * 30, vy: -rnd(45, 95), g: 380, drag: 1, life: rnd(0.32, 0.5),
+            chars: i % 3 ? ["'", ',', '.'] : ['o', 'o', '.'], color: ['#7fd0ff', '#c4ecff', '#4aa8f0'][i % 3] });
+        }
+      } },
+    { id: 'ripples', slot: 'dust', name: 'Ripples', desc: 'The floor felt that.', unlock: null, price: 1,
+      puff(fx, x, y, n, dirX, col) {
+        for (let i = 0; i < n; i++) {   // rings along the floor, seen from the side: one behind the other
+          const way = i % 2 ? 1 : -1, ring2 = i >> 1;
+          fx.add(mini(0.9 - ring2 * 0.12, after({ x: x + way * 3, y: y - 2, vx: way * (95 - ring2 * 18) + (dirX || 0) * 15, drag: 4.5, color: ring2 % 2 ? WHITE : col.look },
+            ring2 * 0.05, 0.4, [way > 0 ? ')' : '(', way > 0 ? ')' : '(', '-', '.'])));
+        }
+      } },
 
-    // ---------- themes ----------
-    { id: 'dark', slot: 'theme', name: 'Dark', desc: 'The usual colors.', unlock: null, colors: null },
-    { id: 'terminal', slot: 'theme', name: 'Terminal', desc: 'Green on black, as it once was.', unlock: null, price: 2,
-      colors: palette('#050f08 #3f9c58 #9dffb6 #4f9a66 #4dff88 #6fdcff #ff5a4f #a8925a #d9a24a #ffe94f #fff3a0 #d6ffe0 #7dff5a #ff9ad0 #2fc7a0 #4fa0ff #c0e84a') },
-    { id: 'amber', slot: 'theme', name: 'Amber', desc: 'A warm old monitor.', unlock: null, price: 2,
-      colors: palette('#140c04 #a87636 #ffd596 #a5783f #ffb52e #6fe0d6 #ff4a55 #8f7a5a #d8b48a #fff07a #ffe0a0 #f6e6c8 #8fe0a0 #ff9ac8 #5fb58a #6aa8ff #a8d84a') },
-    { id: 'paper', slot: 'theme', name: 'Paper', desc: 'Ink on paper. Mind the red.', unlock: null, price: 3,
-      colors: palette('#f4efe2 #6a6456 #2c2a26 #7c7564 #174f95 #7a35b0 #d0102c #8a6238 #9a5c10 #857000 #8a6208 #007a70 #1a7a38 #b83a86 #2f8a68 #2a62d0 #5c7a00',
-        { playerTwoDash: '#b0207a', silver: '#6c7480', bronze: '#9c5a28', gold: '#8a6208' }) },
-    { id: 'ice', slot: 'theme', name: 'Ice', desc: 'Cold, clear and quiet.', unlock: null, price: 2,
-      colors: palette('#0a1724 #9cc4de #e4f4ff #6f93ae #86e4ff #cda6ff #ff4f62 #b59472 #e8a86a #ffe35a #fff0a8 #7ff0dc #8dffb0 #ff9ccc #3fbf9c #4f8cff #c4ea6a') },
-    { id: 'forest', slot: 'theme', name: 'Forest', desc: 'Moss, bark and a bit of sky.', unlock: null, price: 2,
-      colors: palette('#0c1712 #838c6a #e0eed4 #80916f #b0e870 #86d4ff #ff5058 #b08650 #eca858 #ffe04a #fff0a0 #a0f0d8 #6cf09a #ff9acc #3cb494 #5a98ff #d0e850') },
-    { id: 'blueprint', slot: 'theme', name: 'Blueprint', desc: 'Every line where it should be.', unlock: 'silverall',
-      colors: palette('#0c2857 #8fb2ea #ecf3ff #88a4d8 #ffffff #7df0e6 #ff7078 #b08a68 #f0b878 #ffe35a #fff2b0 #c8dcff #8affb0 #ffa8e4 #4cc8a4 #5c9cff #cdee6a') },
-    { id: 'sunset', slot: 'theme', name: 'Sunset', desc: 'For thirty good days.', unlock: 'daily30',
-      colors: palette('#22102c #a184b8 #ffe6d6 #a27f9c #ffa070 #79d8ff #ff3f55 #b87f56 #eab05c #ffe25a #fff0b0 #ffc4e4 #9cf0a0 #ff80d0 #45bfa0 #6a90ff #c8e860') },
   ];
 })();

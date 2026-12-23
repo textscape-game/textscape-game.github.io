@@ -568,8 +568,6 @@
       if (inp.hit.back) { G.Game.setScene('title'); return; }
       const it = this.menu.items[this.menu.sel];
       for (const ev of inp.events) {
-        if (this.mode === 'play' && !ev.repeat && ev.code === 'KeyG' && it && it.key) { G.Ghosts.copy(it.key); return; }
-        if (this.mode === 'play' && !ev.repeat && ev.code === 'KeyV') { G.Ghosts.paste(); return; }
         if (ev.code === 'Delete' && it && it.id) {
           if (this.delArm === it.id) {
             G.Custom.remove(it.id);
@@ -617,7 +615,7 @@
       }
       if (this.scroll > 0) R().text(COLS - 3, top, '^', K.textDim);
       if (this.scroll + visible < items.length) R().text(COLS - 3, top + visible - 1, 'v', K.textDim);
-      const hint = this.msgT > 0 ? this.msg : (play ? 'Enter play  left/right page  G/V copy/paste a ghost' : 'Enter edit   Esc back');
+      const hint = this.msgT > 0 ? this.msg : (play ? 'Enter play   left/right page   Esc back' : 'Enter edit   Esc back');
       R().textCenter(ROWS - 2, hint.slice(0, COLS), this.msgT > 0 ? K.warn : K.textDim);
     },
   };
@@ -650,7 +648,7 @@
           toggle('Show controls bar', 'showBar', 'The bottom line in a level: the keys you play with.'),
           toggle('Show exit arrows', 'showExits'),
           toggle('Screen shake', 'screenShake'),
-          { label: 'Ghost', note: 'To race against. Paste a friend\'s in the level list.', value: () => G.GHOSTS[S().ghost],
+          { label: 'Ghost', note: 'Your best run of the level plays along.', value: () => G.GHOSTS[S().ghost],
             change: (d) => { const g = Object.keys(G.GHOSTS); S().ghost = g[(g.indexOf(S().ghost) + d + g.length) % g.length]; save(); } },
           toggle('Dash/grab counter', 'counter', 'How many dashes and grab jumps you have left.'),
           { label: 'Counter position', note: 'Above you: for a moment after a dash or grab jump.', dim: () => !S().counter,
@@ -745,7 +743,7 @@
         } },
       ];
       if (mode) items.splice(items.findIndex(i => i.edit), 1);
-      if (G.Party && G.Party.canStart()) items.splice(2, 0, { label: 'Race the others', action: () => G.Game.setScene('race') });
+      if (G.Party && G.Party.canInvite()) items.splice(2, 0, { label: 'Invite to a race', action: () => G.Game.setScene('race') });
       this.menu = new Menu(items);
     },
     update() {
@@ -813,15 +811,12 @@
         slotItem('Dash trail', 'trail'),
         slotItem('Respawn effect', 'spawn'),
         slotItem('Dust', 'dust'),
-        slotItem('Pet', 'pet'),
-        slotItem('Theme', 'theme'),
         { header: true, label: '' },
         { label: 'Back', action: () => this.leaveTo() },
       ]);
     },
     shown(slot) { return this.browse[slot] || G.Cosmetics.equipped(slot); },
     leaveTo() { G.Game.setScene(this.back === 'pause' ? 'pause' : 'title'); },
-    leave() { G.Cosmetics.applyTheme(); },   // (the one you wear, not the one you were looking at)
     item() { return this.menu.items[this.menu.sel]; },
     cancel() { this.buyArm = null; this.say = null; this.msg = ''; },
     restart() { this.fx.clear(); this.loopT = 0; this.dir = 1; },
@@ -846,9 +841,6 @@
       this.menu.update();
       if (G.Game.current !== cosmetics) return;
       if (this.menu.sel !== before) { this.browse = {}; this.cancel(); this.restart(); }
-      // the whole screen shows the theme you're looking at, locked or not
-      const theme = this.shown('theme');
-      if (theme && theme.id !== G.Cosmetics.applied()) G.Cosmetics.applyTheme(theme);
       this.t += CFG.DT;
       const it = this.item(), slot = it && it.slot;
       if (LOOP[slot]) this.animate(slot);
@@ -898,7 +890,7 @@
         if (!it.value) return;
         const v = String(it.value()).slice(0, 13), s = it.plain ? v : '< ' + v + ' >';
         R().text(19, y, s, color);
-        if (it.swatch) R().text(19 + s.length + 1, y, '@', G.visibleColor(it.swatch()));
+        if (it.swatch) R().text(19 + s.length + 1, y, '@', it.swatch());
       });
       // what you have to spend
       R().text(3, 15, 'Balance', K.textDim);
@@ -944,14 +936,8 @@
       else if (slot === 'dust' && t < HOP) up = HOP_UP * Math.sin(Math.PI * t / HOP);
       if (!gone) {
         const px = bx + x * ux, py = by - up * uy;
-        R().glyphPx('@', G.visibleColor(dashed ? S.dashColor : S.color), px - cw / 2, py - ch, 1, g, g);   // (scaled around its bottom middle)
+        R().glyphPx('@', dashed ? S.dashColor : S.color, px - cw / 2, py - ch, 1, g, g);   // (scaled around its bottom middle)
         R().lookPx(this.shown('look'), px, py, G.Cosmetics.lookColor(dashed, S.color, S.dashColor), { size: g, t: this.t });
-        // the pet beside you, on its own row and while nothing else is played
-        const pet = this.shown('pet');
-        if (!LOOP[slot] && (pet.parts || pet.draw)) {
-          const up = (pet.up || 0) + (pet.bob || 0) * Math.sin(this.t * (pet.pace || 2));
-          R().lookPx(G.Cosmetics.asLook(pet, 1), px - 11 * cw / CFG.CELL * g, py - up * ch / CFG.CELL * g, S.dashColor, { size: g, t: this.t });
-        }
       }
       for (const q of this.fx.list) {
         const al = q.fade ? Math.max(0, q.life / q.max) : 1;
