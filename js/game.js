@@ -380,6 +380,7 @@ G.Play = (function () {
     if (S.player && S.player.state !== 'dead') S.player.die(S.world);
   }
 
+  const YOU = {};   // (your @ is a new one in every room: what you wear goes on swinging)
   function draw() {
     const R = G.Render;
     if (!S.room) return;
@@ -393,7 +394,7 @@ G.Play = (function () {
     }
     const v = (S.mode && S.mode.view && S.mode.view(S)) || {};
     const hooks = { under: (q) => hook('under', R, q), over: (q) => hook('over', R, q) };
-    const base = { flip: v.flip, ink: v.ink, world: S.world, time: S.t, exits: G.Settings.showExits, others: G.Net && G.Net.othersIn(S.netKey, S.roomIndex) };
+    const base = { flip: v.flip, ink: v.ink, world: S.world, time: S.t, clock: S.t + a * CFG.DT, who: YOU, exits: G.Settings.showExits, others: G.Net && G.Net.othersIn(S.netKey, S.roomIndex) };
     if (S.trans && S.trans.type === 'slide') {
       const t = Math.min(1, S.trans.t), e = t * t * (3 - 2 * t);
       const W = R.viewW(), H = R.viewH(), o = S.trans.old;

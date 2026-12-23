@@ -426,6 +426,7 @@
       v.ox = col * r.cw; v.oy = (row - CFG.VIEW_TOP) * r.ch;
       v.time = t; v.hidePlayer = !!demo.gone;
       v.alpha = demo.blend(G.Game.scene === 'title' ? G.Game.alpha : 1);
+      v.clock = t + (G.Game.scene === 'title' ? G.Game.alpha : 1) * CFG.DT;
       ctx.save();
       ctx.beginPath(); ctx.rect(col * r.cw, row * r.ch, w * r.cw, h * r.ch); ctx.clip();
       r.drawWorld(v);   // (the room as a level shows it, with your colors and what you wear)
@@ -780,8 +781,10 @@
   const PV_MOVE = 2;                              // both, for the effects that need room to move
   const SWAP = 1.5;                               // seconds in each of the two colors
   // the preview's loops, in seconds: [how long one turn takes]
-  const LOOP = { death: 1.6, trail: 1.2, spawn: 1.6, dust: 1.1 };
+  const LOOP = { look: 3, death: 1.6, trail: 1.2, spawn: 1.6, dust: 1.1 };
   const DEAD_FOR = 0.9, DASH = 0.2, DASH_X = 24, HOP = 0.45, HOP_UP = 20, GONE = 0.4;   // (X, UP: world units)
+  // a look that moves (js/sway.js) shows how: a hop, then a dash to the other side, there and back
+  const LOOK_X = 7, LOOK_HOP = 0.8, LOOK_DASH = 2, LOOK_UP = 13;
   const cosmetics = {
     enter(arg) {
       this.back = arg.back || 'title';
@@ -844,7 +847,7 @@
       this.t += CFG.DT;
       const it = this.item(), slot = it && it.slot;
       if (LOOP[slot]) this.animate(slot);
-      else if (this.fx.list.length) this.fx.clear();
+      if ((!LOOP[slot] || slot === 'look') && this.fx.list.length) this.fx.clear();   // (looks have no particles)
       this.fx.update(CFG.DT);
     },
     // one step of the chosen effect's loop: what happens at which moment
@@ -934,10 +937,14 @@
       else if (slot === 'spawn') gone = t < GONE;
       else if (slot === 'trail') x = this.dashX(t);
       else if (slot === 'dust' && t < HOP) up = HOP_UP * Math.sin(Math.PI * t / HOP);
+      else if (slot === 'look' && this.shown('look').draw) {
+        const u = G.clamp((t - LOOK_HOP) / HOP, 0, 1), d = G.clamp((t - LOOK_DASH) / 0.12, 0, 1);
+        up = LOOK_UP * 4 * u * (1 - u); x = this.dir * LOOK_X * (2 * d - 1);
+      }
       if (!gone) {
         const px = bx + x * ux, py = by - up * uy;
         R().glyphPx('@', dashed ? S.dashColor : S.color, px - cw / 2, py - ch, 1, g, g);   // (scaled around its bottom middle)
-        R().lookPx(this.shown('look'), px, py, G.Cosmetics.lookColor(dashed, S.color, S.dashColor), { size: g, t: this.t });
+        R().lookPx(this.shown('look'), px, py, G.Cosmetics.lookColor(dashed, S.color, S.dashColor), { size: g, t: this.t, who: this, x, y: -up, facing: slot === 'trail' || slot === 'look' ? this.dir : 1 });
       }
       for (const q of this.fx.list) {
         const al = q.fade ? Math.max(0, q.life / q.max) : 1;

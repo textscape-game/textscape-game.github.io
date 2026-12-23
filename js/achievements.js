@@ -62,7 +62,7 @@ G.ACHIEVEMENTS = (function () {
   const reach = (id, name, desc, get, goal, extra) => Object.assign({
     id, name, desc, check: (c) => num(get(c)) >= goal,
   }, goal > 1 ? { count: (c) => upTo(num(get(c)), goal) } : null, extra);
-  const medals = (c) => c.main.filter(l => /^(silver|gold)$/.test(c.medal(G.Levels.key(l)))).length;
+  const goldLevels = (c) => c.main.filter(l => c.medal(G.Levels.key(l)) === 'gold').length;
   // (a daily's gold counts as a gold medal too)
   const golds = (c) => num(c.medals.gold) + num(c.daily.gold);
   // hidden codes there are to find
@@ -127,8 +127,9 @@ G.ACHIEVEMENTS = (function () {
     reach('dailyhard', 'Hard Day', 'Finish a hard daily challenge.', (c) => c.daily.hard, 1),
     reach('gold1', 'Golden', 'Get a gold medal.', golds, 1, { stars: 2 }),
     reach('gold10', 'Gold Rush', 'Get 10 gold medals.', golds, 10),
-    { id: 'silverall', name: 'Silver Lining', desc: 'Silver or gold on every main level.',
-      check: (c) => c.main.length > 0 && medals(c) === c.main.length, count: (c) => [medals(c), c.main.length] },
+    // (1.11 had 'silverall' here, silver or gold: never use that id again)
+    { id: 'goldall', name: 'Solid Gold', desc: 'Get a gold medal on every main level.',
+      check: (c) => c.main.length > 0 && goldLevels(c) === c.main.length, count: (c) => [goldLevels(c), c.main.length] },
     reach('mirror1', 'Backwards', 'Beat a mirrored level without assists.', (c) => c.mirrored(), 1, { stars: 2 }),
     reach('mirror10', 'Ambidextrous', 'Beat 10 mirrored levels without assists.', (c) => c.mirrored(), 10),
     reach('climb50', 'Going Up', 'Climb 50 cells in the endless climb.', (c) => c.climb.best, 50, { stars: 2 }),

@@ -4,6 +4,7 @@
 // screen, the shop, saving, drawing, showing your choice to other players online).
 // Ids are unique over all slots, at most 20 characters, and never change once released: saves and
 // other players' games know cosmetics by their id. name: at most 13 letters; desc: at most 40.
+// ('quicksilver' was a trail in 1.11: never use that id again.)
 //
 // { id, slot, name, desc, unlock, price, ... }
 //  - unlock: the id of the achievement that earns it; price: collectibles it costs in the shop.
@@ -23,14 +24,17 @@
 //       y = -8 is the top of its cell, and the letter itself reaches to about y = -6.5);
 //       s: its size (1 = a normal character, 0.5 = half); k: a slant like italic text (0.3 leans
 //       right, -0.3 left); r: turned around its middle, in degrees clockwise (180: upside down);
-//       color (optional): a fixed color instead.
+//       color (optional): a fixed color instead; fade: true with it: from that color at the letter's
+//       top to the look's own (secondary or primary) at its bottom.
 //       Parts move with the @: they squash, stretch and lean with it. A character's own ink is not
 //       in the middle of its cell: ' and ^ sit high, . , and _ low; allow for it in y.
 //     mirror: true flips it to the side the @ faces (for one-sided things: x and k change sign, and
 //       brackets, slashes, < and > swap).
-//     draw(put, t) (optional, for anything fancier): called every frame; put(part) draws one part
-//       as above; t: seconds, for animation. Keep it calm, and reuse the part objects. Give `top`
-//       too (world units it reaches above the @'s cell), so other players' name tags make room.
+//     draw(put, t, b) (optional, for anything that moves): called every frame; put(part) draws one
+//       part as above; t: seconds, for animation; b: how the @ moves, for physics (js/sway.js: use
+//       its lag or chain, so it trails, swings and never comes off). Keep it calm, and reuse the part
+//       objects. Give `top` too (world units it reaches above the @'s cell), so other players' name
+//       tags make room. With physics leave out mirror, and use b.f for the side instead.
 // slot 'death': burst(fx, x, y, col): where you die. At most 40 particles; the screen wipes about
 //   0.6 s later.
 // slot 'trail': trail(fx, p, col, i): called every 0.035 s in a dash (about 5 times).
@@ -87,70 +91,179 @@ G.COSMETICS = (function () {
     }, o));
   }
 
-  // ---------- animated looks (their parts are made once and moved each frame) ----------
+  // ---------- looks that move (js/sway.js; their parts are made once and moved each frame) ----------
+  // Speeds: running is 90 units a second, falling 160, a dash 240.
+  const { lag, chain } = G.Sway;
   const blade = [
     { ch: '(', x: 0.5, y: -7.4, s: 0.55, r: 90 }, { ch: '(', x: 0.6, y: -6.7, s: 0.75, r: 90 },   // the cap
     { ch: '|', x: 0, y: -8.5, s: 0.3 },                                                            // its pin
     { ch: '-', x: 0, y: -9.7, s: 0.85, color: '#ff8a5c' }, { ch: '-', x: 0, y: -9.7, s: 0.85, color: '#ffd84d' },
     { ch: 'o', x: 0, y: -9.7, s: 0.35, color: WHITE },
   ];
-  function propeller(put, t) {
-    const w = Math.cos(t * 6) * 2.3;   // the two blades swap sides: seen from the side, it turns
-    blade[3].x = w; blade[4].x = -w;
+  const BLADE = { k: 260, c: 14, gain: 0.02, side: 1.1, up: 0.6, down: 0.4 };
+  function propeller(put, t, b) {
+    // the faster you go the faster it spins, and it keeps some of that for a while
+    const g = lag(b, 'top', BLADE), m = b.m, want = 6 + Math.min(18, Math.hypot(b.vx, b.vy) * 0.12);
+    m.spin = m.spin || 6;
+    m.spin += (want - m.spin) * Math.min(1, b.dt * (want > m.spin ? 14 : 1.6));
+    m.turn = (m.turn == null ? t * 6 : m.turn) + m.spin * b.dt;
+    const w = Math.cos(m.turn) * 2.3;   // the two blades swap sides: seen from the side, it turns
+    blade[2].k = g.x / 4.2; blade[2].x = g.x / 2;
+    blade[3].x = g.x + w; blade[4].x = g.x - w; blade[5].x = g.x;
+    blade[3].y = -9.7 + g.y - g.x * w * 0.12; blade[4].y = -9.7 + g.y + g.x * w * 0.12;   // (it tips over)
+    blade[5].y = -9.7 + g.y;
     for (const q of blade) put(q);
   }
   const haloTop = { ch: '(', x: 0.6, y: 0, s: 0.65, r: 90 };      // two arcs make a flat ring
   const haloBottom = { ch: ')', x: 0.6, y: 0, s: 0.65, r: 90 };
-  function halo(put, t) {
-    const bob = Math.sin(t * 2) * 0.4;
+  const HALO = { k: 120, c: 11, gain: 0.03, side: 3, up: 2.4, down: 1.1 };   // (down: it stays off your head)
+  function halo(put, t, b) {
+    const g = lag(b, 'ring', HALO), bob = Math.sin(t * 2) * 0.4 + g.y;
+    haloTop.x = haloBottom.x = 0.6 + g.x;
+    haloTop.r = haloBottom.r = 90 - g.x * 6;
     haloTop.y = -10.3 + bob; haloBottom.y = -9.1 + bob;
     put(haloTop); put(haloBottom);
   }
   const zs = [{ ch: 'z', x: 0, y: 0, s: 1 }, { ch: 'z', x: 0, y: 0, s: 1 }];
-  function snooze(put, t) {
+  const ZS = { k: 60, c: 9, gain: 0.05, side: 8, up: 5, down: 4 };
+  function snooze(put, t, b) {
+    const g = lag(b, 'zs', ZS);
     for (let i = 0; i < 2; i++) {
-      const q = zs[i], u = (t / 2.6 + i / 2) % 1;   // drifts up and away, growing
-      q.x = 2.5 + u * 4; q.y = -7.8 - u * 4.5; q.s = 0.35 + u * 0.35;
+      const q = zs[i], u = (t / 2.6 + i / 2) % 1;   // drifts up and away, growing; the further, the more it is left behind
+      q.x = b.side * (2.5 + u * 4) + g.x * (0.25 + u * 0.75); q.y = -7.8 - u * 4.5 + g.y * u; q.s = 0.35 + u * 0.35;
       put(q);
     }
   }
-  const friend = { ch: '@', x: -4.6, y: 0, s: 0.42 };   // on your left shoulder, whichever way you face
-  function shoulder(put, t) {
-    friend.y = -6.3 + Math.sin(t * 2) * 0.25;   // (its middle: its feet are at shoulder height)
+  const friend = { ch: '@', x: -4.6, y: 0, s: 0.42, r: 0 };   // on your left shoulder, whichever way you face
+  const FRIEND = { k: 210, c: 10, gain: 0.022, side: 1.3, up: 1.8, down: 0.3 };   // (hops when you fall, holds on when you dash)
+  function shoulder(put, t, b) {
+    const g = lag(b, 'friend', FRIEND);
+    friend.x = -4.6 + g.x; friend.r = g.x * 16;
+    friend.y = -6.3 + Math.sin(t * 2) * 0.25 + g.y;   // (its middle: its feet are at shoulder height)
     put(friend);
   }
 
-  // ---------- animated hats of 1.11 ----------
   const flame = { ch: "'", x: 0, y: 0, s: 0.5, color: '#ffd84d' };
   const cakeParts = [{ ch: '=', x: -1.5, y: -7.9, s: 0.68, color: '#ff9ec4' }, { ch: '=', x: 1.5, y: -7.9, s: 0.68, color: '#ff9ec4' },
     { ch: '|', x: 0, y: -10, s: 0.36, color: WHITE }];
-  function cake(put, t) {
+  const FLAME = { k: 320, c: 16, gain: 0.018, side: 1.5, up: 0.8, down: 0.3 };
+  function cake(put, t, b) {
+    const g = lag(b, 'flame', FLAME);
     for (const q of cakeParts) put(q);
-    flame.x = Math.sin(t * 3) * 0.15; flame.y = -11.2; put(flame);
+    // the flame leans away from the wind and gets small in it
+    flame.s = 0.5 - Math.min(0.16, Math.abs(g.x) * 0.1);
+    flame.k = g.x * 0.22;
+    flame.x = Math.sin(t * 3) * 0.15 + g.x * 0.2; flame.y = -11.2 + g.y * 0.5; put(flame);
   }
-  const pole = { ch: '|', x: 0, y: -9.4, s: 0.7, color: '#c3ccda' }, cloth = { ch: '~', x: 1.9, y: -11, s: 0.75 }, cloth2 = { ch: '~', x: 1.9, y: -9.8, s: 0.75 };
-  function flag(put, t) {
-    cloth.k = cloth2.k = Math.sin(t * 2.5) * 0.25;
-    cloth.x = cloth2.x = 2.3 - cloth.k * 4.5;   // (the slant moves it: it stays on its pole)
-    put(pole); put(cloth); put(cloth2);
+  const pole = { ch: '|', x: 0, y: -9.4, s: 0.7, k: 0, color: '#c3ccda' };
+  const cloth = [0, 1, 2, 3, 4, 5].map(i => ({ ch: '~', x: 0, y: 0, s: 0.62 - (i >> 1) * 0.05, r: 0 }));
+  const POLE = { k: 420, c: 13, gain: 0.007, side: 1.2, up: 0, down: 0 };
+  const CLOTH = { x: 0, y: -11.3, n: 3, seg: 2.3, weight: 150, air: 7, wind: 55, wave: 11, keep: 1, floor: -9.6 };
+  function flag(put, t, b) {
+    const g = lag(b, 'pole', POLE);   // the pole bends a little, the cloth flies from its top
+    pole.k = g.x / 9.8; pole.x = g.x / 2; CLOTH.x = g.x;
+    put(pole);
+    chain(b, 'cloth', CLOTH).forEach((q, i) => {
+      const a = q.r * Math.PI / 180;
+      for (let row = 0; row < 2; row++) {   // two rows, the second under the first
+        const p = cloth[i * 2 + row];
+        p.x = q.x - Math.sin(a) * row * 1.6; p.y = q.y + Math.cos(a) * row * 1.15; p.r = q.r;
+        put(p);
+      }
+    });
   }
 
   // the moon goes around you: it isn't drawn while it is behind the @
   const moonParts = [{ ch: 'o', x: 0, y: 0, s: 0.5, color: '#f2efdc' }, { ch: '.', x: 0, y: 0, s: 0.45, color: '#8f97ab' }];
-  function moon(put, t) {
+  const MOON = { k: 45, c: 6, gain: 0.035, side: 4.5, up: 4, down: 2.5 };   // (slow: it takes a while to catch up)
+  function moon(put, t, b) {
+    const g = lag(b, 'moon', MOON);
     const [m, dot] = moonParts, a = t * 1.7, near = Math.sin(a);   // near: 1 in front of you, -1 behind
-    m.x = Math.cos(a) * 6.8; m.y = -4 + near * 1.7; m.s = 0.5 + near * 0.12;
-    if (near < 0 && Math.abs(m.x) < 4.2) return;
+    m.x = Math.cos(a) * 6.8 + g.x; m.y = -4 + near * 1.7 + g.y; m.s = 0.5 + near * 0.12;
+    if (near < 0 && Math.abs(m.x) < 4.2 && Math.abs(m.y + 4) < 4) return;
     put(m);
     dot.x = m.x - Math.cos(a) * 2.4 * Math.sign(near || 1); dot.y = m.y - 1.2;
     if (Math.abs(dot.x) > 4.6) put(dot);
   }
-  // a scarf: around the neck, its two ends in the wind behind you
+  // a scarf: around the neck, its end in the wind behind you. No physics (the user found it goofy):
+  // it only turns to lie along a dash, trailing it
   const scarfParts = [{ ch: '=', x: -1.7, y: -0.9, s: 0.62 }, { ch: '=', x: 1.7, y: -0.9, s: 0.62 }];
-  const scarfEnds = [0, 1, 2, 3].map(i => ({ ch: '~', x: -4.4 - i * 2.1, y: 0, s: 0.72 - i * 0.08 }));
-  function scarf(put, t) {
+  const scarfEnds = [0, 1, 2, 3].map(i => ({ ch: '~', x: 0, y: 0, s: 0.72 - i * 0.08, r: 0 }));
+  function scarf(put, t, b) {
     for (const q of scarfParts) put(q);
-    scarfEnds.forEach((q, i) => { q.y = -1.3 - i * 0.35 + Math.sin(t * 5 - i * 1.1) * (0.25 + i * 0.3); put(q); });
+    const A = G.CFG.ASPECT, m = b.m, to = b.dash ? Math.atan2(b.vy * A, b.vx * b.f) : 0;   // 0: straight back
+    m.turn = (m.turn || 0) + (to - (m.turn || 0)) * (1 - Math.exp(-40 * b.dt));
+    const cos = Math.cos(m.turn), sin = Math.sin(m.turn);
+    scarfEnds.forEach((q, i) => {
+      const x = -1.8 - i * 2.1, y = (-i * 0.35 + Math.sin(t * 5 - i * 1.1) * (0.25 + i * 0.3)) * A;   // from the knot
+      q.x = b.f * (-2.6 + x * cos - y * sin); q.y = -1.3 + (x * sin + y * cos) / A;
+      q.r = b.f * m.turn * 180 / Math.PI;
+      put(q);
+    });
+  }
+
+  // ---------- the golden wings (gold on every level) ----------
+  // Two fans of curved feathers. Each feather has its own spring and the outer ones follow later, so
+  // every move runs through the wing like a wave: a jump beats them down, a fall opens them wide, a
+  // dash sweeps them back.
+  const GOLDS = ['#b9811f', '#dca02a', '#ffcc33', '#ffe07a', '#fff6cf'];   // (few colors: each letter is painted once per color)
+  const FEATHERS = [   // r: how far along the arm it grows, a: its angle at rest (degrees above the horizon), s: its size, c: its gold
+    { r: 3.9, a: 50, s: 0.86, c: 2 }, { r: 3.5, a: 26, s: 0.9, c: 1 }, { r: 2.8, a: 3, s: 0.84, c: 2 }, { r: 1.9, a: -20, s: 0.7, c: 1 }, { r: 0.8, a: -42, s: 0.52, c: 0 },
+    { r: 1.6, a: 62, s: 0.5, c: 3 }, { r: 2.3, a: 14, s: 0.46, c: 3 }, { r: 1.3, a: -14, s: 0.4, c: 3 },   // the arm, and the short ones over the long
+  ];
+  const plume = { ch: ')', x: 0, y: 0, s: 1, r: 0, color: GOLD };
+  const dust = { ch: '+', x: 0, y: 0, s: 0.4, color: GOLD };
+  const MOTES = 8;
+  function wings(put, t, b) {
+    const A = G.CFG.ASPECT, m = b.m, dt = b.dt;
+    const w = m.w || (m.w = { q: [], tips: {}, motes: [], next: 0.6, n: 0 });
+    const speed = Math.hypot(b.vx, b.vy), wind = Math.min(1, speed / 240);
+    const ax = -b.vx / 150, ay = -b.vy * 1.15 / 150;            // the air pushing on them
+    const n = Math.ceil(dt * 90), h = n ? dt / n : 0;
+    const shine = (t * 0.42) % 1 * 3.4;                           // a glint runs out along the wing, then a rest
+    for (let side = -1; side <= 1; side += 2) {
+      let ux = 0, uy = 0;
+      for (let i = 0; i < FEATHERS.length; i++) {
+        const F = FEATHERS[i], j = (side > 0 ? 0 : FEATHERS.length) + i, along = i < 5 ? (4 - i) / 4 : (7 - i) / 4;
+        const a = (F.a + Math.sin(t * 1.9 - along * 1.1) * 5 * (1 - wind) + Math.sin(t * 24 - along * 3 + side) * 6 * wind) * Math.PI / 180;
+        // where it points: its place in the fan, bent by the air; never through you
+        let tx = Math.max(0.14, Math.cos(a) + ax * side), ty = -Math.sin(a) + ay * (0.75 + along * 0.35);
+        const l = Math.hypot(tx, ty); tx /= l; ty /= l;
+        const q = w.q[j] || (w.q[j] = { x: tx, y: ty, u: 0, v: 0 });
+        const k = 420 - along * 230, c = 24 - along * 9;
+        for (let r = 0; r < n; r++) {
+          q.u += (k * (tx - q.x) - c * q.u) * h; q.v += (k * (ty - q.y) - c * q.v) * h;
+          q.x += q.u * h; q.y += q.v * h;
+        }
+        const d = Math.hypot(q.x, q.y) || 1, dx = Math.max(0.08, q.x / d), dy = q.y / d;
+        if (!i) { ux = dx; uy = dy; }   // (the first one leads the arm)
+        const reach = F.s * 4.6;        // from where it grows to its middle
+        plume.ch = side > 0 ? ')' : '(';
+        plume.x = side * (2.7 + ux * F.r + dx * reach); plume.y = -3.4 + (uy * F.r + dy * reach) / A;
+        plume.s = F.s; plume.r = side * (Math.atan2(dy, dx) * 180 / Math.PI - 90);
+        const lit = Math.abs(shine - along - (side > 0 ? 0 : 0.12));
+        plume.color = GOLDS[lit < 0.13 ? 4 : lit < 0.26 ? Math.min(4, F.c + 1) : F.c];
+        plume.fade = i < 5;   // the long ones turn into your color toward the tip (the secondary, the primary once the dash is used)
+        put(plume);
+        if (i < 3) w.tips[j] = [plume.x + side * dx * F.s * 4.6, plume.y + dy * F.s * 4.6 / A];
+      }
+    }
+    // gold dust off the feathers' tips: a glint now and then, a stream of it when you are fast. It
+    // stays in the air where it came off (the only part that isn't tied to you; gone in half a second)
+    w.next -= dt * (1 + wind * 28);
+    if (w.next <= 0 && dt) {
+      w.next = 0.9;
+      const [x, y] = w.tips[w.n % 3 + (w.n % 2 ? FEATHERS.length : 0)];
+      w.motes[w.n++ % MOTES] = { x, y, t: 0, v: rnd(2, 9) };
+    }
+    for (const q of w.motes) {
+      if (q.t > 0.5) continue;
+      q.t += dt; q.x -= b.mx; q.y += q.v * dt - b.my;
+      const u = q.t / 0.5;
+      dust.ch = u < 0.3 ? '*' : u < 0.65 ? '+' : '.';
+      dust.x = q.x; dust.y = q.y; dust.s = 0.5 - u * 0.2; dust.color = GOLDS[u < 0.3 ? 4 : 3];
+      if (u < 1) put(dust);
+    }
   }
 
   return [
@@ -181,7 +294,7 @@ G.COSMETICS = (function () {
       top: 3, draw: propeller },
     { id: 'halo', slot: 'look', name: 'Halo', desc: 'For leaving no collectible behind.', unlock: 'starall',
       top: 4, draw: halo },
-    { id: 'sleepy', slot: 'look', name: 'Sleepy', desc: 'Five more minutes...', unlock: 'afk', mirror: true,
+    { id: 'sleepy', slot: 'look', name: 'Sleepy', desc: 'Five more minutes...', unlock: 'afk',
       top: 5, draw: snooze },
     { id: 'laurel', slot: 'look', name: 'Laurel Wreath', desc: 'Rest on it. You earned it.', unlock: 'flawless',
       parts: [
@@ -201,7 +314,7 @@ G.COSMETICS = (function () {
       parts: [{ ch: '(', x: 0.5, y: -6.6, s: 0.95, r: 90 }, { ch: '[', x: -3.9, y: -3.6, s: 0.55 }, { ch: ']', x: 3.9, y: -3.6, s: 0.55 }] },
     { id: 'medal', slot: 'look', name: 'Medal', desc: 'Ten times gold.', unlock: 'gold10',
       parts: [{ ch: '\\', x: -1.8, y: -1.9, s: 0.5 }, { ch: '/', x: 1.8, y: -1.9, s: 0.5 }, { ch: 'O', x: 0, y: -0.5, s: 0.55, color: '#ffcc33' }] },   // (around the neck)
-    { id: 'flag', slot: 'look', name: 'Summit Flag', desc: 'You were here. Very high up.', unlock: 'climb300', mirror: true,
+    { id: 'flag', slot: 'look', name: 'Summit Flag', desc: 'You were here. Very high up.', unlock: 'climb300',
       top: 5, draw: flag },
     { id: 'santa', slot: 'look', name: 'Santa Hat', desc: 'It was snowing when you came by.', unlock: 'winter', mirror: true,
       parts: [{ ch: '/', x: -1.4, y: -8.6, s: 0.62, color: '#e8505c' }, { ch: '\\', x: 1.4, y: -8.6, s: 0.62, color: '#e8505c' },
@@ -214,11 +327,12 @@ G.COSMETICS = (function () {
     { id: 'shades', slot: 'look', name: 'Shades', desc: 'Too cool for spikes.', unlock: null, price: 2,
       parts: [{ ch: 'D', x: -1.8, y: -4.3, s: 0.55, r: 90 }, { ch: 'D', x: 1.8, y: -4.3, s: 0.55, r: 90 },
         { ch: '-', x: 0, y: -4.9, s: 0.5 }, { ch: '-', x: -3.6, y: -4.9, s: 0.4 }, { ch: '-', x: 3.6, y: -4.9, s: 0.4 }] },
-    { id: 'scarf', slot: 'look', name: 'Scarf', desc: 'Always a little wind, just for you.', unlock: null, price: 3, mirror: true,
+    { id: 'scarf', slot: 'look', name: 'Scarf', desc: 'Always a little wind, just for you.', unlock: null, price: 3,
       top: 0, draw: scarf },
     { id: 'mustache', slot: 'look', name: 'Mustache', desc: 'Grown overnight.', unlock: null, price: 1,
       parts: [{ ch: '(', x: -2.3, y: -2.2, s: 0.4, r: 80 }, { ch: '(', x: 2.3, y: -2.2, s: 0.4, r: 100 }] },
     { id: 'moon', slot: 'look', name: 'Moon', desc: 'You went so high that it followed you.', unlock: 'climb150', top: 0, draw: moon },
+    { id: 'goldwings', slot: 'look', name: 'Golden Wings', desc: 'Twenty golds, hammered into feathers.', unlock: 'goldall', top: 2, draw: wings },
 
     // ---------- death effects ----------
     { id: 'classic', slot: 'death', name: 'Classic', desc: 'A burst of @s.', unlock: null,
@@ -591,13 +705,6 @@ G.COSMETICS = (function () {
         fx.add(Object.assign({ x: p.x + nx * off, y: p.y + ny * off, color: '#ff4fd8' }, o));
         fx.add(Object.assign({ x: p.x - nx * off, y: p.y - ny * off, color: '#4ff0ff' }, o));
         fx.add(mini(0.8, { x: p.x + rnd(-9, 9), y: p.y + rnd(-7, 7), life: 0.16, ch: pick('=-#%'), color: WHITE }));
-      } },
-    { id: 'quicksilver', slot: 'trail', name: 'Quicksilver', desc: 'A silver line behind every dash.', unlock: 'silverall',
-      trail(fx, p, col, i) {
-        const [dx, dy] = heading(p.dx, p.dy);
-        fx.add({ x: p.x - dx * 2, y: p.y - dy * 2, life: 0.5, chars: ['@', 'O', 'O', 'o', 'o', '.'], color: i % 2 ? '#c3ccda' : '#8f9bb3' });
-        fx.add({ x: p.x - dx * 6, y: p.y - dy * 6, life: 0.46, chars: ['O', 'O', 'o', 'o', '.'], color: '#e8eef8' });   // (half way: one solid line)
-        fx.add(after({ x: p.x + rnd(-3, 3), y: p.y - 3, color: WHITE }, rnd(0.08, 0.24), 0.16, ['+', '*', '+', '.']));   // a glint runs along it
       } },
     { id: 'aurora', slot: 'trail', name: 'Aurora', desc: 'Northern lights at any time of day.', unlock: 'daily15',
       trail(fx, p, col, i) {

@@ -42,7 +42,8 @@ G.Render = (function () {
     return c;
   }
 
-  // One character in one color, cw x ch pixels (times scale: the editor's zoom).
+  // One character in one color, cw x ch pixels (times scale: the editor's zoom). color can be
+  // '#top>#bottom': from the first to the second down the letter (painted once, like any other).
   let ink = null;   // while this is a color, everything is drawn in it (a daily challenge's twist)
   let flipY = 0;    // while drawing a world upside down: screen y is this minus y (see glyphPx)
   function glyph(chr, color, scale, over) {
@@ -56,13 +57,20 @@ G.Render = (function () {
       const w = Math.max(1, Math.round(cw * s)), h = Math.max(1, Math.round(ch * s));
       g = document.createElement('canvas');
       g.width = w; g.height = h;
-      const gx = g.getContext('2d');
-      if (!(font === 'block' && G.BlockFont && G.BlockFont.draw(gx, chr, color, w, h))) {
+      const gx = g.getContext('2d'), [first, last] = color.split('>');
+      if (!(font === 'block' && G.BlockFont && G.BlockFont.draw(gx, chr, first, w, h))) {
         gx.font = 'bold ' + (fontPx * s).toFixed(2) + 'px ' + CFG.FONT;
         gx.textAlign = 'center';
         gx.textBaseline = 'middle';
-        gx.fillStyle = color;
+        gx.fillStyle = first;
         gx.fillText(chr, w / 2, h / 2 + h * 0.03);
+      }
+      if (last) {
+        const fade = gx.createLinearGradient(0, h * 0.38, 0, h * 0.88);
+        for (let i = 0; i <= 4; i++) fade.addColorStop(i / 4, G.mixColor(first, last, i / 4));
+        gx.globalCompositeOperation = 'source-atop';   // (only where the letter is)
+        gx.fillStyle = fade;
+        gx.fillRect(0, 0, w, h);
       }
       cache.set(key, g);
     }
@@ -284,7 +292,8 @@ G.Render = (function () {
   // ---------- cosmetics on the @ (js/cosmetics.js) ----------
   // look: a 'look' cosmetic; (bx, by): the device pixel of the @'s bottom middle; color: its color.
   // o: { sx, sy, kx: the @'s squash, stretch and slant; facing: 1 or -1; alpha; size: 1 in a
-  // level (bigger in the Cosmetics screen's preview); t: seconds, for animated ones }
+  // level (bigger in the Cosmetics screen's preview); t: seconds, for animated ones; who, clock, x, y:
+  // whose it is, the exact time and where the @ is, for the ones with physics (js/sway.js) }
   const MIRRORED = { '(': ')', ')': '(', '<': '>', '>': '<', '/': '\\', '\\': '/', '[': ']', ']': '[' };
   function lookPx(look, bx, by, color, o) {
     if (!look) return;
@@ -292,7 +301,7 @@ G.Render = (function () {
     const m = look.mirror && o.facing < 0 ? -1 : 1;
     const put = (q) => {
       if (!q || typeof q.ch !== 'string' || !q.ch) return;
-      const qc = q.color || color;
+      const qc = q.color ? (q.fade ? q.color + '>' + color : q.color) : color;
       const chr = (m < 0 && MIRRORED[q.ch]) || q.ch;   // (else a hat made of / and \ stands on its head)
       const s = (q.s || 1) * size;
       let dx = (q.x || 0) * m * (cw / C) * size * sx;
@@ -303,9 +312,9 @@ G.Render = (function () {
         const w = cw * s * sx, h = ch * s * sy, a = o.alpha;
         ctx.save();
         if (a != null && a < 1) ctx.globalAlpha = a;
-        ctx.translate(Math.round(bx + dx), Math.round(by + dy));
-        ctx.transform(1, 0, -k, 1, 0, 0);
-        ctx.rotate(q.r * m * Math.PI / 180);
+        // (moved, slanted and turned in one call: the wings do this 26 times a frame)
+        const turn = q.r * m * Math.PI / 180, cos = Math.cos(turn), sin = Math.sin(turn);
+        ctx.transform(cos - k * sin, sin, -sin - k * cos, cos, Math.round(bx + dx), Math.round(by + dy));
         ctx.drawImage(glyph(chr, qc), -w / 2, -h / 2, w, h);
         ctx.restore();
         return;
@@ -315,12 +324,13 @@ G.Render = (function () {
     };
     try {
       for (const q of look.parts || []) put(q);
-      if (look.draw) look.draw(put, o.t || 0);
+      if (look.draw) look.draw(put, o.t || 0, G.Sway.body(look, o));
     } catch (e) { G.Cosmetics.report('look ' + look.id, e); }   // a broken one shows partly or not at all
   }
   // the same at a world position (the @'s bottom middle)
   function drawLook(look, wx, wy, color, o) {
     const [px, py] = toPx(wx, wy);
+    o.x = wx; o.y = wy;
     lookPx(look, px, py, color, o);
   }
 
@@ -341,7 +351,7 @@ G.Render = (function () {
       const cos = q.cos && q.cos.s && G.Cosmetics.get(q.cos.a, 'look');
       if (cos) {
         const color = G.Cosmetics.lookColor(!!q.look && q.look === q.cos.s, q.color, q.cos.s);
-        G.Render.drawLook(cos, x + 3, y + 7, color, { sx: q.sx, sy: q.sy, kx: q.lean, facing: q.facing, alpha: al, t: tick });   // (through G.Render: tests watch it)
+        G.Render.drawLook(cos, x + 3, y + 7, color, { sx: q.sx, sy: q.sy, kx: q.lean, facing: q.facing, alpha: al, t: tick, who: q });   // (through G.Render: tests watch it)
       }
       const top = cos ? G.Cosmetics.top(cos) : 0;
       label(x + 3, y - 1.5 - C - top, [[q.name.slice(0, 12), q.color]], al * 0.8125, 0.6);
@@ -350,6 +360,8 @@ G.Render = (function () {
   }
 
   // o: { room, camX, camY, ox, oy, player, world, fx, time, alpha, exits, others, hidePlayer,
+  //   clock: the time to the frame, between two steps, and who: the same object for every player
+  //   that is you (both for js/sway.js),
   //   flip: upside down, ink: everything in this color, under(a), over(a): draw more in the room
   //   (with cell, label...), behind the players and in front of everything }
   const SIGN_SIZE = 0.85;   // a letter's size in a room's signs (lv.py checks their fit with it)
@@ -389,7 +401,7 @@ G.Render = (function () {
       // your cosmetic (Cosmetics > On your @): the secondary color, the primary once the dash is used up
       const St = G.Settings || G.DEFAULT_SETTINGS;
       const color = G.Cosmetics.lookColor(p.dashes <= 0, St.color, St.dashColor);
-      G.Render.drawLook(G.Cosmetics.equipped('look'), px + p.w / 2, py + p.h, color, { sx: p.sx, sy: p.sy, kx: lean, facing: p.facing, t: o.time || 0 });
+      G.Render.drawLook(G.Cosmetics.equipped('look'), px + p.w / 2, py + p.h, color, { sx: p.sx, sy: p.sy, kx: lean, facing: p.facing, t: o.time || 0, who: o.who || p, clock: o.clock });
     }
     if (o.fx) {
       for (const q of o.fx.list) {

@@ -12,6 +12,19 @@
 // Letters like c with a caron show as plain c (the game draws ASCII only).
 G.CHANGELOG = [
   {
+    version: '1.11.2',
+    date: '2026-12-23',
+    title: '',
+    changes: [
+      'new cosmetic: golden wings, get a gold medal on every main level to unlock them',
+      'the silver lining achievement is now solid gold, silver medals don\'t count anymore',
+      'removed the quicksilver dash trail',
+      'cosmetics that move have physics now: the flag, halo, propeller, buddy, moon and others react when you run, jump, fall and dash',
+      'the scarf follows the direction of your dash',
+      'the cosmetics preview hops and dashes to show how they move',
+    ],
+  },
+  {
     version: '1.11.1',
     date: '2026-12-23',
     title: '',
