@@ -26,6 +26,7 @@
 //       right, -0.3 left); r: turned around its middle, in degrees clockwise (180: upside down);
 //       color (optional): a fixed color instead; fade: true with it: from that color at the letter's
 //       top to the look's own (secondary or primary) at its bottom.
+//       free: true (optional, with physics): left behind in the room, so it doesn't stretch or lean with the @.
 //       Parts move with the @: they squash, stretch and lean with it. A character's own ink is not
 //       in the middle of its cell: ' and ^ sit high, . , and _ low; allow for it in y.
 //     mirror: true flips it to the side the @ faces (for one-sided things: x and k change sign, and
@@ -203,66 +204,57 @@ G.COSMETICS = (function () {
   }
 
   // ---------- the golden wings (gold on every level) ----------
-  // Two fans of curved feathers. Each feather has its own spring and the outer ones follow later, so
-  // every move runs through the wing like a wave: a jump beats them down, a fall opens them wide, a
-  // dash sweeps them back.
+  // Two fans of curved feathers that breathe a little and have a glint run through them. No physics (the
+  // user found it awful): they keep their shape. Moving leaves a trail of stars.
   const GOLDS = ['#b9811f', '#dca02a', '#ffcc33', '#ffe07a', '#fff6cf'];   // (few colors: each letter is painted once per color)
   const FEATHERS = [   // r: how far along the arm it grows, a: its angle at rest (degrees above the horizon), s: its size, c: its gold
     { r: 3.9, a: 50, s: 0.86, c: 2 }, { r: 3.5, a: 26, s: 0.9, c: 1 }, { r: 2.8, a: 3, s: 0.84, c: 2 }, { r: 1.9, a: -20, s: 0.7, c: 1 }, { r: 0.8, a: -42, s: 0.52, c: 0 },
     { r: 1.6, a: 62, s: 0.5, c: 3 }, { r: 2.3, a: 14, s: 0.46, c: 3 }, { r: 1.3, a: -14, s: 0.4, c: 3 },   // the arm, and the short ones over the long
   ];
   const plume = { ch: ')', x: 0, y: 0, s: 1, r: 0, color: GOLD };
-  const dust = { ch: '+', x: 0, y: 0, s: 0.4, color: GOLD };
-  const MOTES = 8;
+  const star = { ch: '*', x: 0, y: 0, s: 0.5, color: GOLD, free: true };
+  const STAR_LIFE = 0.45, STAR_EVERY = 8, STARS = 16;   // seconds; world units between two; the most there are at once
   function wings(put, t, b) {
-    const A = G.CFG.ASPECT, m = b.m, dt = b.dt;
-    const w = m.w || (m.w = { q: [], tips: {}, motes: [], next: 0.6, n: 0 });
-    const speed = Math.hypot(b.vx, b.vy), wind = Math.min(1, speed / 240);
-    const ax = -b.vx / 150, ay = -b.vy * 1.15 / 150;            // the air pushing on them
-    const n = Math.ceil(dt * 90), h = n ? dt / n : 0;
-    const shine = (t * 0.42) % 1 * 3.4;                           // a glint runs out along the wing, then a rest
+    const A = G.CFG.ASPECT;
+    stars(put, b);
+    const shine = (t * 0.42) % 1 * 3.4;   // a glint runs out along the wing, then a rest
     for (let side = -1; side <= 1; side += 2) {
       let ux = 0, uy = 0;
       for (let i = 0; i < FEATHERS.length; i++) {
-        const F = FEATHERS[i], j = (side > 0 ? 0 : FEATHERS.length) + i, along = i < 5 ? (4 - i) / 4 : (7 - i) / 4;
-        const a = (F.a + Math.sin(t * 1.9 - along * 1.1) * 5 * (1 - wind) + Math.sin(t * 24 - along * 3 + side) * 6 * wind) * Math.PI / 180;
-        // where it points: its place in the fan, bent by the air; never through you
-        let tx = Math.max(0.14, Math.cos(a) + ax * side), ty = -Math.sin(a) + ay * (0.75 + along * 0.35);
-        const l = Math.hypot(tx, ty); tx /= l; ty /= l;
-        const q = w.q[j] || (w.q[j] = { x: tx, y: ty, u: 0, v: 0 });
-        const k = 420 - along * 230, c = 24 - along * 9;
-        for (let r = 0; r < n; r++) {
-          q.u += (k * (tx - q.x) - c * q.u) * h; q.v += (k * (ty - q.y) - c * q.v) * h;
-          q.x += q.u * h; q.y += q.v * h;
-        }
-        const d = Math.hypot(q.x, q.y) || 1, dx = Math.max(0.08, q.x / d), dy = q.y / d;
+        const F = FEATHERS[i], along = i < 5 ? (4 - i) / 4 : (7 - i) / 4;
+        const a = (F.a + Math.sin(t * 1.9 - along * 1.1) * 5) * Math.PI / 180, dx = Math.cos(a), dy = -Math.sin(a);
         if (!i) { ux = dx; uy = dy; }   // (the first one leads the arm)
         const reach = F.s * 4.6;        // from where it grows to its middle
         plume.ch = side > 0 ? ')' : '(';
         plume.x = side * (2.7 + ux * F.r + dx * reach); plume.y = -3.4 + (uy * F.r + dy * reach) / A;
-        plume.s = F.s; plume.r = side * (Math.atan2(dy, dx) * 180 / Math.PI - 90);
+        plume.s = F.s; plume.r = -side * (a * 180 / Math.PI + 90);
         const lit = Math.abs(shine - along - (side > 0 ? 0 : 0.12));
         plume.color = GOLDS[lit < 0.13 ? 4 : lit < 0.26 ? Math.min(4, F.c + 1) : F.c];
         plume.fade = i < 5;   // the long ones turn into your color toward the tip (the secondary, the primary once the dash is used)
         put(plume);
-        if (i < 3) w.tips[j] = [plume.x + side * dx * F.s * 4.6, plume.y + dy * F.s * 4.6 / A];
       }
     }
-    // gold dust off the feathers' tips: a glint now and then, a stream of it when you are fast. It
-    // stays in the air where it came off (the only part that isn't tied to you; gone in half a second)
-    w.next -= dt * (1 + wind * 28);
-    if (w.next <= 0 && dt) {
-      w.next = 0.9;
-      const [x, y] = w.tips[w.n % 3 + (w.n % 2 ? FEATHERS.length : 0)];
-      w.motes[w.n++ % MOTES] = { x, y, t: 0, v: rnd(2, 9) };
+  }
+  // the trail: a star every few units of the way you went. Each stays where it was left and burns
+  // out; standing still there are none
+  function stars(put, b) {
+    const m = b.m, list = m.stars || (m.stars = []);
+    if (b.jump) list.length = 0;
+    for (const q of list) { q.t += b.dt; q.x -= b.mx; q.y -= b.my; }
+    while (list.length && list[0].t >= STAR_LIFE) list.shift();
+    const way = Math.hypot(b.mx, b.my);
+    m.way = (m.way || 0) + way;
+    while (m.way >= STAR_EVERY && way > 0) {   // (evenly along the way, however long a frame takes)
+      m.way -= STAR_EVERY; m.n = (m.n || 0) + 1;
+      const back = 5 + m.way, up = [-3.6, -6, -1.8, -4.8][m.n % 4];   // (behind you, not on you)
+      list.push({ x: -b.mx / way * back, y: up - b.my / way * back, t: 0 });
+      if (list.length > STARS) list.shift();
     }
-    for (const q of w.motes) {
-      if (q.t > 0.5) continue;
-      q.t += dt; q.x -= b.mx; q.y += q.v * dt - b.my;
-      const u = q.t / 0.5;
-      dust.ch = u < 0.3 ? '*' : u < 0.65 ? '+' : '.';
-      dust.x = q.x; dust.y = q.y; dust.s = 0.5 - u * 0.2; dust.color = GOLDS[u < 0.3 ? 4 : 3];
-      if (u < 1) put(dust);
+    for (const q of list) {
+      const u = q.t / STAR_LIFE;
+      star.ch = u < 0.45 ? '*' : u < 0.75 ? '+' : '.';
+      star.x = q.x; star.y = q.y; star.s = 0.55 - u * 0.25; star.color = GOLDS[u < 0.3 ? 4 : u < 0.6 ? 3 : 2];
+      put(star);
     }
   }
 

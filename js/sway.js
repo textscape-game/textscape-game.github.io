@@ -10,6 +10,7 @@
 //   b.vx, b.vy   how fast the @ moves (world units a second, y down; smoothed)
 //   b.f          the side it faces (1 or -1); b.side: the same, but it takes a moment to turn;  b.m: an object to keep things in between frames
 //   b.dt         seconds since the last frame (0: draw the same again)
+//   b.jump       it is suddenly somewhere else (another room, back from a death), or wasn't drawn for a while
 //   b.mx, b.my   how far the @ went in that time (0 after a teleport)
 // b.dash is true in a dash.
 // G.Sway.lag(b, name, o)     one thing on a spring -> { x, y }: how far it is from its place now
@@ -28,12 +29,13 @@ G.Sway = (function () {
     const now = o.clock != null ? o.clock : o.t || 0;
     let b = bodies.get(who);
     if (!b || b.id !== look.id) {
-      b = { id: look.id, t: now, x, y, vx: 0, vy: 0, mx: 0, my: 0, dt: 0, dash: false, f: 1, side: o.facing < 0 ? -1 : 1, m: {} };
+      b = { id: look.id, t: now, x, y, vx: 0, vy: 0, mx: 0, my: 0, dt: 0, dash: false, jump: false, f: 1, side: o.facing < 0 ? -1 : 1, m: {} };
       bodies.set(who, b);
     }
     b.f = o.facing < 0 ? -1 : 1;
     const dt = now - b.t;
     b.dt = b.mx = b.my = 0;
+    b.jump = Math.abs(dt) > 0.25;
     if (dt < -0.25) { b.t = now; b.x = x; b.y = y; }   // (another run: its clock starts over)
     if (!(dt > 0)) return b;                           // the same moment again (paused, or drawn twice)
     b.t = now;
@@ -49,7 +51,7 @@ G.Sway = (function () {
       else if (Math.hypot(ux - b.vx, uy - b.vy) > 45) b.dash = true;
       const k = 1 - Math.exp(-30 * b.dt);
       b.vx += (dx / dt - b.vx) * k; b.vy += (dy / dt - b.vy) * k;
-    }
+    } else b.jump = true;
     return b;
   }
 

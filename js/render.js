@@ -297,10 +297,12 @@ G.Render = (function () {
   const MIRRORED = { '(': ')', ')': '(', '<': '>', '>': '<', '/': '\\', '\\': '/', '[': ']', ']': '[' };
   function lookPx(look, bx, by, color, o) {
     if (!look) return;
-    const size = o.size || 1, sx = o.sx || 1, sy = o.sy || 1, kx = o.kx || 0;
+    const size = o.size || 1;
     const m = look.mirror && o.facing < 0 ? -1 : 1;
     const put = (q) => {
       if (!q || typeof q.ch !== 'string' || !q.ch) return;
+      // (free: something left behind in the room: it doesn't squash, stretch or lean with the @)
+      const sx = (!q.free && o.sx) || 1, sy = (!q.free && o.sy) || 1, kx = (!q.free && o.kx) || 0;
       const qc = q.color ? (q.fade ? q.color + '>' + color : q.color) : color;
       const chr = (m < 0 && MIRRORED[q.ch]) || q.ch;   // (else a hat made of / and \ stands on its head)
       const s = (q.s || 1) * size;
