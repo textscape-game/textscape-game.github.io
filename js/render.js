@@ -349,11 +349,13 @@ G.Render = (function () {
       if (q.dead) continue;           // like your own @: the death burst shows instead
       const x = q.drawX(a), y = q.drawY(a);
       const look = q.tired && G.tiredFlash(tick) ? K.playerTired : (q.look || q.color);
-      cell(x + 3 - C / 2, y + 7 - C, '@', look, al, q.sx || 1, q.sy || 1, q.lean || 0);
+      const me = () => cell(x + 3 - C / 2, y + 7 - C, '@', look, al, q.sx || 1, q.sy || 1, q.lean || 0);
       const cos = q.cos && q.cos.s && G.Cosmetics.get(q.cos.a, 'look');
+      if (!cos || !cos.behind) me();
       if (cos) {
         const color = G.Cosmetics.lookColor(!!q.look && q.look === q.cos.s, q.color, q.cos.s);
         G.Render.drawLook(cos, x + 3, y + 7, color, { sx: q.sx, sy: q.sy, kx: q.lean, facing: q.facing, alpha: al, t: tick, who: q });   // (through G.Render: tests watch it)
+        if (cos.behind) me();
       }
       const top = cos ? G.Cosmetics.top(cos) : 0;
       label(x + 3, y - 1.5 - C - top, [[q.name.slice(0, 12), q.color]], al * 0.8125, 0.6);
@@ -399,11 +401,13 @@ G.Render = (function () {
     if (p && p.state !== 'dead' && !o.hidePlayer) {
       const px = p.drawX ? p.drawX(a) : p.x, py = p.drawY ? p.drawY(a) : p.y;
       const lean = p.drawLean ? p.drawLean(a) : 0;
-      cell(px + p.w / 2 - C / 2, py + p.h - C, '@', p.color(o.world), 1, p.sx, p.sy, lean);
+      const worn = G.Cosmetics.equipped('look'), me = () => cell(px + p.w / 2 - C / 2, py + p.h - C, '@', p.color(o.world), 1, p.sx, p.sy, lean);
+      if (!worn || !worn.behind) me();
       // your cosmetic (Cosmetics > On your @): the secondary color, the primary once the dash is used up
       const St = G.Settings || G.DEFAULT_SETTINGS;
       const color = G.Cosmetics.lookColor(p.dashes <= 0, St.color, St.dashColor);
-      G.Render.drawLook(G.Cosmetics.equipped('look'), px + p.w / 2, py + p.h, color, { sx: p.sx, sy: p.sy, kx: lean, facing: p.facing, t: o.time || 0, who: o.who || p, clock: o.clock });
+      G.Render.drawLook(worn, px + p.w / 2, py + p.h, color, { sx: p.sx, sy: p.sy, kx: lean, facing: p.facing, t: o.time || 0, who: o.who || p, clock: o.clock });
+      if (worn && worn.behind) me();
     }
     if (o.fx) {
       for (const q of o.fx.list) {

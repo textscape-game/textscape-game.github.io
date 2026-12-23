@@ -31,6 +31,7 @@
 //       in the middle of its cell: ' and ^ sit high, . , and _ low; allow for it in y.
 //     mirror: true flips it to the side the @ faces (for one-sided things: x and k change sign, and
 //       brackets, slashes, < and > swap).
+//     behind: true (optional): drawn behind the @, not over it.
 //     draw(put, t, b) (optional, for anything that moves): called every frame; put(part) draws one
 //       part as above; t: seconds, for animation; b: how the @ moves, for physics (js/sway.js: use
 //       its lag or chain, so it trails, swings and never comes off). Keep it calm, and reuse the part
@@ -205,12 +206,14 @@ G.COSMETICS = (function () {
 
   // ---------- the golden wings (gold on every level) ----------
   // Two fans of curved feathers that breathe a little and have a glint run through them. No physics (the
-  // user found it awful): they keep their shape. Moving leaves a trail of stars.
+  // user found it awful): they keep their shape. They grow out of the @'s back, so they
+  // are drawn behind it. Moving leaves a trail of stars.
   const GOLDS = ['#b9811f', '#dca02a', '#ffcc33', '#ffe07a', '#fff6cf'];   // (few colors: each letter is painted once per color)
   const FEATHERS = [   // r: how far along the arm it grows, a: its angle at rest (degrees above the horizon), s: its size, c: its gold
-    { r: 3.9, a: 50, s: 0.86, c: 2 }, { r: 3.5, a: 26, s: 0.9, c: 1 }, { r: 2.8, a: 3, s: 0.84, c: 2 }, { r: 1.9, a: -20, s: 0.7, c: 1 }, { r: 0.8, a: -42, s: 0.52, c: 0 },
-    { r: 1.6, a: 62, s: 0.5, c: 3 }, { r: 2.3, a: 14, s: 0.46, c: 3 }, { r: 1.3, a: -14, s: 0.4, c: 3 },   // the arm, and the short ones over the long
+    { r: 3.4, a: 59, s: 0.8, c: 2 }, { r: 3, a: 43, s: 0.8, c: 1 }, { r: 2.4, a: 26, s: 0.72, c: 2 }, { r: 1.8, a: 7, s: 0.6, c: 1 }, { r: 1.2, a: -13, s: 0.46, c: 0 },
+    { r: 1.4, a: 63, s: 0.46, c: 3 }, { r: 1.8, a: 35, s: 0.42, c: 3 },   // the short ones over the long
   ];
+  const ARM = 53;   // the arm's angle (degrees above the horizon)
   const plume = { ch: ')', x: 0, y: 0, s: 1, r: 0, color: GOLD };
   const star = { ch: '*', x: 0, y: 0, s: 0.5, color: GOLD, free: true };
   const STAR_LIFE = 0.45, STAR_EVERY = 8, STARS = 16;   // seconds; world units between two; the most there are at once
@@ -219,14 +222,13 @@ G.COSMETICS = (function () {
     stars(put, b);
     const shine = (t * 0.42) % 1 * 3.4;   // a glint runs out along the wing, then a rest
     for (let side = -1; side <= 1; side += 2) {
-      let ux = 0, uy = 0;
+      const arm = (ARM + Math.sin(t * 1.9 - 1) * 3) * Math.PI / 180, ux = Math.cos(arm), uy = -Math.sin(arm);
       for (let i = 0; i < FEATHERS.length; i++) {
         const F = FEATHERS[i], along = i < 5 ? (4 - i) / 4 : (7 - i) / 4;
-        const a = (F.a + Math.sin(t * 1.9 - along * 1.1) * 5) * Math.PI / 180, dx = Math.cos(a), dy = -Math.sin(a);
-        if (!i) { ux = dx; uy = dy; }   // (the first one leads the arm)
+        const a = (F.a + Math.sin(t * 1.9 - along * 1.1) * 4) * Math.PI / 180, dx = Math.cos(a), dy = -Math.sin(a);
         const reach = F.s * 4.6;        // from where it grows to its middle
         plume.ch = side > 0 ? ')' : '(';
-        plume.x = side * (2.7 + ux * F.r + dx * reach); plume.y = -3.4 + (uy * F.r + dy * reach) / A;
+        plume.x = side * (0.4 + ux * F.r + dx * reach); plume.y = -2.7 + (uy * F.r + dy * reach) / A;
         plume.s = F.s; plume.r = -side * (a * 180 / Math.PI + 90);
         const lit = Math.abs(shine - along - (side > 0 ? 0 : 0.12));
         plume.color = GOLDS[lit < 0.13 ? 4 : lit < 0.26 ? Math.min(4, F.c + 1) : F.c];
@@ -324,7 +326,7 @@ G.COSMETICS = (function () {
     { id: 'mustache', slot: 'look', name: 'Mustache', desc: 'Grown overnight.', unlock: null, price: 1,
       parts: [{ ch: '(', x: -2.3, y: -2.2, s: 0.4, r: 80 }, { ch: '(', x: 2.3, y: -2.2, s: 0.4, r: 100 }] },
     { id: 'moon', slot: 'look', name: 'Moon', desc: 'You went so high that it followed you.', unlock: 'climb150', top: 0, draw: moon },
-    { id: 'goldwings', slot: 'look', name: 'Golden Wings', desc: 'Twenty golds, hammered into feathers.', unlock: 'goldall', top: 2, draw: wings },
+    { id: 'goldwings', slot: 'look', name: 'Golden Wings', desc: 'Twenty golds, hammered into feathers.', unlock: 'goldall', top: 1, behind: true, draw: wings },
 
     // ---------- death effects ----------
     { id: 'classic', slot: 'death', name: 'Classic', desc: 'A burst of @s.', unlock: null,

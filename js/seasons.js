@@ -195,8 +195,10 @@ G.Seasons = (function () {
         const x = t * speed - 3 - i * GAP, c = i % 2 ? G.Settings.dashColor : G.Settings.color;
         if (x < -3 || x > COLS + 3) return;
         const k = Math.sin(t * 7 + i) * 0.12;   // (marching)
-        R.glyphPx('@', c, x * R.cw - R.cw / 2, 22 * R.ch, 1, S, S, k);
+        const me = () => R.glyphPx('@', c, x * R.cw - R.cw / 2, 22 * R.ch, 1, S, S, k);
+        if (!l.behind) me();
         R.lookPx(l, x * R.cw, 23 * R.ch, i % 2 ? G.Settings.color : G.Settings.dashColor, { size: S, kx: k, t });
+        if (l.behind) me();
       });
     },
   };

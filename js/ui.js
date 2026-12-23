@@ -943,8 +943,10 @@
       }
       if (!gone) {
         const px = bx + x * ux, py = by - up * uy;
-        R().glyphPx('@', dashed ? S.dashColor : S.color, px - cw / 2, py - ch, 1, g, g);   // (scaled around its bottom middle)
-        R().lookPx(this.shown('look'), px, py, G.Cosmetics.lookColor(dashed, S.color, S.dashColor), { size: g, t: this.t, who: this, x, y: -up, facing: slot === 'trail' || slot === 'look' ? this.dir : 1 });
+        const l = this.shown('look'), me = () => R().glyphPx('@', dashed ? S.dashColor : S.color, px - cw / 2, py - ch, 1, g, g);   // (scaled around its bottom middle)
+        if (!l.behind) me();
+        R().lookPx(l, px, py, G.Cosmetics.lookColor(dashed, S.color, S.dashColor), { size: g, t: this.t, who: this, x, y: -up, facing: slot === 'trail' || slot === 'look' ? this.dir : 1 });
+        if (l.behind) me();
       }
       for (const q of this.fx.list) {
         const al = q.fade ? Math.max(0, q.life / q.max) : 1;
