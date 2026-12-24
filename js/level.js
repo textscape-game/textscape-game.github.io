@@ -424,7 +424,7 @@ G.Levels = (function () {
   const PAGE = 10;                                    // levels on a page of the level select
   const main = () => G.TEST_LEVELS || [];
   const community = () => G.COMMUNITY_LEVELS || [];
-  const chase = () => G.CHASE_LEVELS || [];           // (the Extras page: chases, bosses...; key 's:<id>')
+  const chase = () => G.CHASE_LEVELS || [];           // (the Extras page: chases and the like; key 's:<id>')
   const secretLevel = () => G.SECRET_LEVEL || null;
   // Progress is kept under the id, so a level can be renamed (a level reworked a lot gets a new id).
   const key = (lv) => 'b:' + lv.id;

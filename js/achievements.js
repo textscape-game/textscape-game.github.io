@@ -26,10 +26,9 @@ const NODASH_LEVEL = 8;   // (checked with the solver: every room of it works wi
 //      c.mirrored()       how many mirrored main levels have a best time
 //      c.medal(key)       'gold', 'silver', 'bronze' or null, for your best time there
 //      c.worn(), c.slots  how many cosmetic slots have something other than their default; how many there are
-//      c.daily, c.climb, c.party, c.seasons, c.medals   the modes' own summaries ({} while there is
-//        none): G.Daily.summary(), G.Climb..., G.Party..., G.Seasons..., G.Medals.counts()
-//      c.games, c.patch, c.boss   the same for G.Games ({ played, wins }), G.Patch ({ best, bestDay, all, runs,
-//        bugs }) and G.Boss ({ backspace, pen, null }: true once beaten without assists)
+//      c.climb, c.party, c.seasons, c.medals   the modes' own summaries ({} while there is
+//        none): G.Climb.summary(), G.Party..., G.Seasons..., G.Medals.counts()
+//      c.games, c.patch   the same for G.Games ({ played, wins }) and G.Patch ({ best, bestDay, days, all, runs, bugs })
 //      c.run              null unless something in a run caused this check (never in the editor):
 //        { index (the main level, 0-19, or -1), clean (no assists, started in room 1), finished,
 //          time, deaths, dashes, jumps, got, total (collectibles: this run, the level), roomDeaths,
@@ -65,18 +64,18 @@ G.ACHIEVEMENTS = (function () {
     id, name, desc, check: (c) => num(get(c)) >= goal,
   }, goal > 1 ? { count: (c) => upTo(num(get(c)), goal) } : null, extra);
   const goldLevels = (c) => c.main.filter(l => c.medal(G.Levels.key(l)) === 'gold').length;
-  // (a daily's gold counts as a gold medal too)
-  const golds = (c) => num(c.medals.gold) + num(c.daily.gold);
-  // Beating a level from the Extras page. Its name is looked up when it's read: that list loads later.
+  const golds = (c) => num(c.medals.gold);
+  // Beating a level from the Extras page, and beating it without dying. Its name is looked up when it's
+  // read: that list loads later.
+  const extraName = (level, called) => ((G.CHASE_LEVELS || []).find(l => l.id === level) || { name: called }).name;
   const extra = (id, name, level, called, more) => Object.assign({
     id, name, check: (c) => c.best('s:' + level) != null,
-    get desc() { return 'Beat ' + ((G.CHASE_LEVELS || []).find(l => l.id === level) || { name: called }).name + ' without assists.'; },
+    get desc() { return 'Beat ' + extraName(level, called) + ' without assists.'; },
   }, more);
-  // the run is in a level with a boss fight
-  const bossLevel = () => {
-    const lv = G.Play.state.level;
-    return /^s:/.test(G.Play.state.key || '') && !!lv && lv.rooms.some(r => r.boss);
-  };
+  const extraClean = (id, name, level, called) => ({
+    id, name, check: (c) => deathless(c) && G.Play.state.key === 's:' + level,
+    get desc() { return 'Beat ' + extraName(level, called) + ' without dying.'; },
+  });
   // hidden codes there are to find
   const codes = () => num(G.Seasons && G.Seasons.CODES) || Infinity;
 
@@ -131,12 +130,13 @@ G.ACHIEVEMENTS = (function () {
       check: (c) => c.stat('time') >= 5 * 3600, count: (c) => upTo(c.stat('time') / 60, 300) },   // (in minutes)
 
     // ---- the modes of 1.11 ----
-    // (days played, never days in a row: a missed day costs nothing)
-    reach('daily1', 'Today', 'Finish a daily challenge.', (c) => c.daily.days, 1, { stars: 1 }),
-    reach('daily5', 'Good Habit', 'Finish a daily on 5 different days.', (c) => c.daily.days, 5, { stars: 3 }),
-    reach('daily15', 'Old Friend', 'Finish a daily on 15 different days.', (c) => c.daily.days, 15),
-    reach('daily30', 'Daily Bread', 'Finish a daily on 30 different days.', (c) => c.daily.days, 30),
-    reach('dailyhard', 'Hard Day', 'Finish a hard daily challenge.', (c) => c.daily.hard, 1),
+    // (the patch run's run of the day; up to 2.0 the daily challenge. Days played, never days in a row: a
+    // missed day costs nothing. A day counts from 5 rooms on: DAY_COUNTS in js/patch.js)
+    reach('daily1', 'Today', 'Clear 5 rooms in the run of the day.', (c) => c.patch.days, 1, { stars: 1 }),
+    reach('daily5', 'Good Habit', 'Clear 5 rooms in the run of the day on 5 days.', (c) => c.patch.days, 5, { stars: 3 }),
+    reach('daily15', 'Old Friend', 'Clear 5 rooms in the run of the day on 15 days.', (c) => c.patch.days, 15),
+    reach('daily30', 'Daily Bread', 'Clear 5 rooms in the run of the day on 30 days.', (c) => c.patch.days, 30),
+    reach('dailyhard', 'Hard Day', 'Clear 15 rooms in one run of the day.', (c) => c.patch.bestDay, 15),
     reach('gold1', 'Golden', 'Get a gold medal.', golds, 1, { stars: 2 }),
     reach('gold10', 'Gold Rush', 'Get 10 gold medals.', golds, 10),
     // (1.11 had 'silverall' here, silver or gold: never use that id again)
@@ -155,16 +155,15 @@ G.ACHIEVEMENTS = (function () {
     // ---- the modes of 2.0 ----
     extra('signal', 'Good Reception', 's01', 'Signal Lost', { stars: 2 }),
     extra('blocks', 'Typesetter', 's05', 'Moving Type'),
-    reach('bossback', 'Escape Key', 'Beat the boss Backspace without assists.', (c) => (c.boss.backspace === true ? 1 : 0), 1),
-    reach('bosspen', 'Full Marks', 'Beat the boss Red Pen without assists.', (c) => (c.boss.pen === true ? 1 : 0), 1),
-    reach('bossnull', 'Not Null', 'Beat the boss Null without assists.', (c) => (c.boss.null === true ? 1 : 0), 1),
-    { id: 'bossclean', name: 'Boss Material', desc: 'Beat any boss without its checkpoint.', stars: 3,
-      check: (c) => deathless(c) && bossLevel() && !G.Play.state.checkpoint },   // (a death without one starts a new run: 0 deaths)
+    extraClean('signalclean', 'Clear Signal', 's01', 'Signal Lost'),
+    extraClean('blocksclean', 'No Typos', 's05', 'Moving Type'),
+    // (2.0 had the bosses here: G.RETIRED below)
     // (2.0 had 'patch10' and 'patch20' here: never use those ids again)
     reach('patch25', 'Stable Build', 'Clear 25 rooms in one patch run.', (c) => c.patch.best, 25, { stars: 3 }),
     { id: 'patchall', name: 'Fully Patched', desc: 'Clear every room in one random patch run.',
       check: (c) => num(c.patch.all) > 0 && num(c.patch.best) >= c.patch.all, count: (c) => upTo(num(c.patch.best), num(c.patch.all)) },
     reach('bugs5', "It's a Feature", 'Survive 5 bugs in patch runs.', (c) => c.patch.bugs, 5),
+    reach('bugs15', 'Debugger', 'Survive 15 bugs in patch runs.', (c) => c.patch.bugs, 15),
     reach('games1', 'Player Two', 'Play a party game with other players.', (c) => c.games.played, 1, { stars: 1 }),
     reach('gameswin', 'Good Game', 'Win a party game.', (c) => c.games.wins, 1, { stars: 2 }),
     reach('games10', 'Party Animal', 'Play 10 party games.', (c) => c.games.played, 10),
@@ -194,6 +193,10 @@ G.ACHIEVEMENTS = (function () {
       check: (c) => num(c.seasons.codes) >= codes() },
   ];
 })();
+
+// Achievements that are gone (the bosses of 2.0) and the stars each paid: whoever has one keeps the
+// stars, and the item that names it in `was`. Never use these ids again.
+G.RETIRED = { bossback: 0, bosspen: 0, bossnull: 0, bossclean: 3 };
 
 // Hidden ones read "???" until earned, and a secret's description until The Gauntlet is found, so
 // no screen can give them away by accident.

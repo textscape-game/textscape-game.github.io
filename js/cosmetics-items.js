@@ -4,11 +4,12 @@
 // screen, the shop, saving, drawing, showing your choice to other players online).
 // Ids are unique over all slots, at most 20 characters, and never change once released: saves and
 // other players' games know cosmetics by their id. name: at most 13 letters; desc: at most 40.
-// ('quicksilver' was a trail in 1.11: never use that id again.)
+// ('quicksilver' was a trail in 1.11, 'cursor' a look in 2.0: never use those ids again.)
 //
 // { id, slot, name, desc, unlock, price, ... }
 //  - unlock: the id of the achievement that earns it; price: collectibles it costs in the shop.
-//    Never both. Neither (unlock: null, no price): free.
+//    Never both. Neither (unlock: null, no price): free. was: a retired achievement (G.RETIRED) that gave
+//    it before: whoever has that one keeps the item.
 //  - The first item of each slot is its free default. It looks as the game did before there was
 //    anything to choose.
 //  - col (given to every effect): { primary, secondary, look } (look: the @'s color right now).
@@ -24,6 +25,7 @@
 //       y = -8 is the top of its cell, and the letter itself reaches to about y = -6.5);
 //       s: its size (1 = a normal character, 0.5 = half); k: a slant like italic text (0.3 leans
 //       right, -0.3 left); r: turned around its middle, in degrees clockwise (180: upside down);
+//       a (optional): how solid it is, 0 to 1;
 //       color (optional): a fixed color instead; fade: true with it: from that color at the letter's
 //       top to the look's own (secondary or primary) at its bottom.
 //       free: true (optional, with physics): left behind in the room, so it doesn't stretch or lean with the @.
@@ -218,20 +220,21 @@ G.COSMETICS = (function () {
     });
   }
 
-  // a text cursor that follows you (it chased you once). It blinks while you stand and is solid while
-  // you go, as in a text field
-  const cursorParts = [{ ch: '|', x: 0, y: 0, s: 0.95 }, { ch: '-', x: 0, y: 0, s: 0.72 }, { ch: '-', x: 0, y: 0, s: 0.72 }];
-  const CURSOR = { k: 190, c: 15, gain: 0.03, side: 2.6, up: 1.6, down: 0.4 };
-  function cursor(put, t, b) {
-    const g = lag(b, 'cursor', CURSOR), m = b.m;
-    m.still = Math.hypot(b.vx, b.vy) > 12 ? 0 : (m.still || 0) + b.dt;
-    if (m.still > 0.5 && (m.still - 0.5) % 1.1 < 0.5) return;
-    const x = -b.side * 6.6 + g.x, y = -3.9 + g.y, lean = g.x * 0.08;
-    cursorParts.forEach((q, i) => {
-      const up = i ? (i === 1 ? 3.7 : -3.1) : 0;   // the bar, its ends
-      q.x = x + lean * up; q.y = y - up; q.k = lean;
-      put(q);
-    });
+  // fireflies: five lights that wander around you, each glowing and fading in its own time. Each is on a
+  // spring of its own, so a dash pulls them out into a line behind you
+  const FLIES = [[0.9, 1.3, 0, 210], [0.7, 1.1, 1.5, 130], [1.1, 0.8, 2.6, 85], [0.8, 0.9, 3.9, 58], [1.0, 1.2, 5.2, 42]]
+    .map(([wx, wy, at, k], i) => ({ wx, wy, at, name: 'fly' + i, side: 2.5 + i * 1.6, o: { k, c: 1.7 * Math.sqrt(k), gain: 0.05 + i * 0.008, side: 2.5 + i * 1.6, up: 2 + i * 0.5, down: 0.8 } }));
+  const flyParts = [{ ch: '.', x: 0, y: 0, s: 2.3, a: 0 }, { ch: '.', x: 0, y: 0, s: 1.35, a: 0 }, { ch: '.', x: 0, y: 0, s: 0.7, a: 1, color: '#fff8d6' }];   // the glow, twice, and the light
+  const DOT = 1.55;   // the ink of . is this far below the middle of its cell (at size 1)
+  function fireflies(put, t, b) {
+    for (const f of FLIES) {
+      const g = lag(b, f.name, f.o), pull = Math.min(1, Math.abs(g.x) / f.side);   // (pulled along: they wander less)
+      const x = Math.cos(t * f.wx + f.at) * (7.6 - 4.4 * pull) + g.x;
+      const y = Math.min(-1.2, -5.4 + Math.sin(t * f.wy + f.at * 1.7) * (4.4 - 2.8 * pull) + g.y);
+      const lit = 0.5 + 0.5 * Math.sin(t * (1.5 + f.wy * 0.5) + f.at * 3);
+      flyParts[0].a = 0.05 + 0.25 * lit; flyParts[1].a = 0.15 + 0.45 * lit; flyParts[2].a = 0.35 + 0.65 * lit;
+      for (const q of flyParts) { q.x = x; q.y = y - DOT * q.s; put(q); }
+    }
   }
   // a cape of static: hangs down your back, streams out behind you when you run or dash, lifts when
   // you fall. Its letters change a few at a time, never all at once
@@ -381,8 +384,8 @@ G.COSMETICS = (function () {
       parts: [{ ch: '(', x: -2.3, y: -2.2, s: 0.4, r: 80 }, { ch: '(', x: 2.3, y: -2.2, s: 0.4, r: 100 }] },
     { id: 'moon', slot: 'look', name: 'Moon', desc: 'You went so high that it followed you.', unlock: 'climb150', top: 0, draw: moon },
     { id: 'goldwings', slot: 'look', name: 'Golden Wings', desc: 'Twenty golds, hammered into feathers.', unlock: 'goldall', top: 1, behind: true, draw: wings },
-    { id: 'cursor', slot: 'look', name: 'Cursor', desc: 'It still follows you. It is tame now.', unlock: 'bossback', top: 0, draw: cursor },
-    { id: 'cape', slot: 'look', name: 'Static Cape', desc: 'Cut from Null itself. Tickles a bit.', unlock: 'bossnull', top: 0, behind: true, draw: cape },
+    { id: 'fireflies', slot: 'look', name: 'Fireflies', desc: 'The good kind of bugs.', unlock: 'bugs15', was: 'bossback', top: 3, behind: true, draw: fireflies },
+    { id: 'cape', slot: 'look', name: 'Static Cape', desc: 'Cut from the static. Tickles a bit.', unlock: 'signalclean', was: 'bossnull', top: 0, behind: true, draw: cape },
     { id: 'hotfix', slot: 'look', name: 'Hotfix', desc: 'Good enough for now.', unlock: null, price: 3, mirror: true,
       // a plaster, stuck on at an angle
       parts: [[-1.5, '#e3a578'], [1.5, '#e3a578'], [0, '#fff0de']].flatMap(([d, color]) => ['=', '-'].map(ch => ({ ch, x: 1.4 + d * 0.86, y: -6 - d * 0.5 * FLAT, s: 0.56, r: -30, color }))) },
@@ -931,7 +934,7 @@ G.COSMETICS = (function () {
         }
         fx.add(after({ x: x - 13, y, vx: 0, color: WHITE, fade: false }, 0.42, 0.14, ['[', '['])); fx.add(after({ x: x + 13, y, color: WHITE, fade: false }, 0.42, 0.14, [']', ']']));
       } },
-    { id: 'corrected', slot: 'spawn', name: 'Corrected', desc: 'One mistake fewer.', unlock: 'bosspen',
+    { id: 'corrected', slot: 'spawn', name: 'Corrected', desc: 'One mistake fewer.', unlock: 'blocksclean', was: 'bosspen',
       spawn(fx, x, y) {
         const all = 24, at = (o, wait) => {   // there from `wait` (0..1) on, then all go together
           const chars = Array.from({ length: all }, (_, i) => (i < wait * all ? ' ' : i < all - 2 ? o.ch : '.'));

@@ -47,11 +47,10 @@ G.Cosmetics = (function () {
       },
       get together() { return together(); },
       // the modes' own summaries ({} while a module is missing or fails)
-      get daily() { return summary('Daily'); }, get climb() { return summary('Climb'); },
+      get climb() { return summary('Climb'); },
       get party() { return summary('Party'); }, get seasons() { return summary('Seasons'); },
       get games() { return summary('Games'); },
       get patch() { return summary('Patch'); },
-      get boss() { return summary('Boss'); },
       get medals() { return summary('Medals', 'counts'); },
       medal: (k) => (G.Medals && G.Medals.of && best(k) != null ? G.Medals.of(k, best(k)) : null),
       mirrored: () => main.filter(l => best(G.Levels.mirrorKey(l)) != null).length,
@@ -73,6 +72,7 @@ G.Cosmetics = (function () {
 
   const achievement = (id) => achievements().find(a => a.id === id) || null;
   const earned = (id) => has(stored(), id);
+  const retired = G.RETIRED || {};   // achievements that are gone, and the stars they paid
   function get(id, slot) {
     return items().find(c => c.id === id && (!slot || c.slot === slot)) || null;
   }
@@ -81,7 +81,7 @@ G.Cosmetics = (function () {
   const item = (c) => (typeof c === 'string' ? get(c) : c) || null;
 
   // ---------- owning and the shop ----------
-  // An item is free, earned (unlock: an achievement) or bought (price: collectibles).
+  // An item is free, earned (unlock: an achievement; was: a retired one that gave it) or bought (price: collectibles).
   function price(c) {
     const it = item(c);
     return it && it.price > 0 && isFinite(it.price) ? it.price : 0;
@@ -89,7 +89,7 @@ G.Cosmetics = (function () {
   function owned(c) {
     const it = item(c);
     if (!it) return false;
-    return price(it) ? has(purchases(), it.id) : !it.unlock || earned(it.unlock);
+    return price(it) ? has(purchases(), it.id) : !it.unlock || earned(it.unlock) || (!!it.was && earned(it.was));
   }
   // Collectibles: what you found in the main levels (not custom ones: they could be made to order)
   // and what achievements paid. Never stored: the balance is this less what your items cost.
@@ -97,6 +97,7 @@ G.Cosmetics = (function () {
     let n = 0;
     try { n = ctx().stars(); } catch (e) { report('income', e); }
     for (const a of achievements()) if (a.stars > 0 && earned(a.id)) n += a.stars;
+    for (const id in retired) if (earned(id)) n += retired[id];
     return n;
   }
   const spent = () => items().reduce((n, c) => (has(purchases(), c.id) ? n + price(c) : n), 0);
@@ -120,7 +121,7 @@ G.Cosmetics = (function () {
       try { ok = !!a.check(c); } catch (e) { report('achievement ' + a.id, e); }
       if (ok) { stored()[a.id] = Date.now(); got.push(a.id); fresh.push(a.id); }
     }
-    const won = items().filter(x => x.unlock && got.includes(x.unlock));
+    const won = items().filter(x => x.unlock && got.includes(x.unlock) && !(x.was && earned(x.was)));
     if (got.length) G.Store.set('unlocks', stored());
     return won;
   }
@@ -142,7 +143,7 @@ G.Cosmetics = (function () {
     if (n) G.Store.set(key, into);
     return n;
   }
-  const merge = (raw) => mergeIds(raw, stored(), 'unlocks', (id) => !!achievement(id));
+  const merge = (raw) => mergeIds(raw, stored(), 'unlocks', (id) => !!achievement(id) || has(retired, id));
   const mergeBought = (raw) => mergeIds(raw, purchases(), 'bought', (id) => price(id) > 0);
 
   // ---------- wearing ----------
@@ -166,7 +167,7 @@ G.Cosmetics = (function () {
   function howTo(c) {
     if (!c) return '';
     const p = price(c), a = c.unlock ? achievement(c.unlock) : null;
-    if (owned(c)) return p ? 'Bought.' : a ? 'Unlocked: ' + a.desc : '';
+    if (owned(c)) return p ? 'Bought.' : !a ? '' : earned(a.id) ? 'Unlocked: ' + a.desc : 'Unlocked in 2.0.';
     if (p) return 'Costs ' + p + ' *.';
     if (!a) return 'Locked.';
     if (a.secret && !G.Levels.gauntletVisible()) return 'Locked: a secret.';

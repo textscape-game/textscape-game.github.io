@@ -299,7 +299,7 @@
   // ---------- title ----------
   // The logo, the menu on the left, a little room that plays itself on the right, and your progress
   // below.
-  const MENU_ROWS = [6, 7, 8, 9, 10, 12, 13, 14, 16, 17];   // the menu items' rows, in groups
+  const MENU_ROWS = [6, 7, 8, 9, 11, 12, 13, 15, 16];   // the menu items' rows, in groups
   const BAR = { col: 2, w: 19 };                     // behind the chosen one
   const FRAME = { col: 22, row: 5, w: 32, h: 13 };   // the scene is inside its border: 30 x 11 cells
   // the scene: its room, and the keys that play it (js/demo.js)
@@ -362,7 +362,6 @@
       if (this.demo) this.demo.restart();
       this.menu = new Menu([
         { label: 'Play', action: () => G.Game.setScene('select', { mode: 'play' }) },
-        { label: 'Daily challenge', action: () => G.Game.setScene('daily') },
         { label: 'Endless climb', action: () => G.Game.setScene('climb') },
         { label: 'Patch run', action: () => G.Game.setScene('patch') },
         { label: 'Multiplayer', action: () => G.Game.setScene('multi', { back: 'title' }) },
@@ -491,7 +490,7 @@
         return out;
       } });
     }
-    // chases, bosses and the like (js/levels/chase.js), under a heading for each `group`
+    // chases and the like (js/levels/chase.js), under a heading for each `group`
     if ((G.CHASE_LEVELS || []).length) pages.push({ name: 'Extras', items: () => {
       const out = [];
       let group = null;
@@ -736,7 +735,7 @@
   // ---------- pause ----------
   const pause = {
     enter() {
-      const st = G.Play.state, mode = st.mode;   // (the daily challenge, the climb, a race: G.Play's modes)
+      const st = G.Play.state, mode = st.mode;   // (the climb, a patch run, a race: G.Play's modes)
       const items = [
         { label: 'Resume', action: () => G.Game.setScene('play', { resume: true }) },
         { label: (mode && mode.again) || 'Retry room', action: () => { G.Game.setScene('play', { resume: true }); G.Play.retryRoom(); } },

@@ -80,7 +80,7 @@ G.Play = (function () {
   }
 
   // ---------- modes ----------
-  // The daily challenge, the climb and races are a run with a `mode` (enter's arg.mode); ghosts, race
+  // The climb, patch runs and races are a run with a `mode` (enter's arg.mode); ghosts, race
   // results and the like are `plugins`, which look at every run. Both are objects with any of these
   // functions, called with S (G.Play.state) first; where it says "true", returning true means it took
   // care of it, and neither the others nor the game do anything:
@@ -111,8 +111,6 @@ G.Play = (function () {
   //   noRetry: true         there is no retry: the pause menu and the keys bar don't offer it
   //   leave(S), leaveLabel  where the pause menu's Quit goes, and its name
   // S.hold = seconds: you stand still and the clock waits (a countdown).
-  // G.Play.restart() begins the whole run again, under a wipe: clock, deaths, ghost, everything (what a death
-  // in a boss fight does: from respawn). start and stop are called as for any new run.
   const plugins = [];
   function hook(name, ...args) {
     for (const m of S.mods || []) if (m[name] && m[name](S, ...args) === true) return true;
@@ -128,7 +126,7 @@ G.Play = (function () {
   const rules = () => (S.mode && S.mode.settings && S.mode.settings(S)) || G.Settings;
   function giveUp() { S.givingUp = true; S.player.die(S.world); S.givingUp = false; }
 
-  // arg: { level, key, startRoom, fromEditor, spawnAt: {cx, cy}, netKey, mode, again: true from restart() }
+  // arg: { level, key, startRoom, fromEditor, spawnAt: {cx, cy}, netKey, mode }
   function enter(arg) {
     if (arg.resume) return;
     quit();
@@ -137,7 +135,6 @@ G.Play = (function () {
     S.live = true; S.hold = 0; S.roomIndex = -1;
     S.level = arg.level;
     S.key = arg.key;
-    S.again = !!arg.again;   // a new try: no banner and no hints
     S.fromEditor = !!arg.fromEditor;
     S.spawnRoom = arg.startRoom || 0;
     S.spawnAt = arg.spawnAt || null;
@@ -160,7 +157,7 @@ G.Play = (function () {
     S.checkpoint = null;
     hook('start');
     loadRoom(S.spawnRoom);
-    if (!S.again) showCard();
+    showCard();
   }
 
   // "room 2/3: name" banner when entering a room, plus the room's hint lines (if any)
@@ -226,17 +223,6 @@ G.Play = (function () {
     S.fx.spawn(p.x + p.w / 2, p.y + p.h - C / 2, S.fx.myColors(), S.fx.worn('spawn'));
   }
 
-  // the same run from its very start: see the comment above plugins
-  function restart() {
-    startWipe(() => {
-      const got = S.run.unlocked;
-      enter({ level: S.level, key: S.key, startRoom: S.spawnRoom, fromEditor: S.fromEditor, spawnAt: S.spawnAt, netKey: S.netKey, mode: S.mode, again: true });
-      S.run.unlocked = got;   // (the results screen still names them)
-      comeBack();
-      S.trans = { type: 'wipe', t: 0.5, dur: 0.45, midDone: true, waits: true };   // (it lifts; the clock starts after it)
-    });
-  }
-
   function camTarget() {
     const p = S.player, r = S.room;
     const vw = CFG.VIEW_COLS * C, vh = CFG.VIEW_ROWS * C;
@@ -265,7 +251,7 @@ G.Play = (function () {
     if (inp.hit.debug) S.debug = !S.debug;
     for (const ev of inp.events) if (!ev.repeat) G.Binds.noteKey(ev.code);   // the bar shows the keys you use
     if (inp.hit.chat && G.Net && G.Net.connected && !(S.mode && S.mode.busy && S.mode.busy(S))) G.Net.chatPrompt();
-    if (!S.done && !(S.hold > 0) && !(S.trans && S.trans.waits)) S.run.time += dt;
+    if (!S.done && !(S.hold > 0)) S.run.time += dt;
     if (G.assistActive()) S.run.assisted = true;
     if (!S.done && counted()) G.Stats.add('time', dt);
 
@@ -549,7 +535,7 @@ G.Play = (function () {
   function leave() { G.Stats.flush(); }
 
   return {
-    enter, update, draw, retryRoom, restart, leave, quit, plugins,
+    enter, update, draw, retryRoom, leave, quit, plugins,
     get state() { return S; },
   };
 })();

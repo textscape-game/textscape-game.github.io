@@ -207,25 +207,24 @@ G.Climb = (function () {
   }
   // The static: every cell keeps its character for a while, each at its own moment, so it shimmers
   // instead of flashing. Its top edge is in the danger color.
-  // side: it comes from the left (js/chase.js; true) or from the 'right' (js/boss.js) instead, m.x its edge.
+  // side: it comes from the left (js/chase.js) instead, m.x its edge.
   const NOISE = '#%@*+=:.;';
   function drawStatic(S, R, a, m, side) {
-    const right = side === 'right', edge = side ? m.px + (m.x - m.px) * a : m.py + (m.y - m.py) * a;
+    const edge = side ? m.px + (m.x - m.px) * a : m.py + (m.y - m.py) * a;
     const camX = S.prevCamX + (S.camX - S.prevCamX) * a, camY = camYOf(S, a);
     // at: where its edge is in the view (columns, or rows); r: how deep in the static (0: its edge), c: along the edge
     const at = side ? (edge - camX) / C : (edge - camY) / C;
-    if (right ? at >= W : side ? at <= 0 : at > VH + 1) return;
-    const x0 = right ? Math.max(0, at) : 0;
-    if (side) R.fillCells(x0, CFG.VIEW_TOP, right ? W - x0 : Math.min(W, at), VH, G.bgA(0.82));
+    if (side ? at <= 0 : at > VH + 1) return;
+    if (side) R.fillCells(0, CFG.VIEW_TOP, Math.min(W, at), VH, G.bgA(0.82));
     else R.fillCells(0, CFG.VIEW_TOP + Math.max(0, at), W, VH, G.bgA(0.82));
     const colors = [K.wallInner, K.textDim, K.wallInner, K.wall];
-    const from = Math.max(0, Math.floor(side && !right ? at - W : -at)), to = right ? W - at : side ? at : VH - at, n = side ? VH + 1 : W, y0 = Math.floor(camY / C) * C;
+    const from = Math.max(0, Math.floor(side ? at - W : -at)), to = side ? at : VH - at, n = side ? VH + 1 : W, y0 = Math.floor(camY / C) * C;
     for (let r = from; r < to; r++) {
       for (let c = 0; c < n; c++) {
         const own = G.hash2(c * 7 + 1, r * 13 + 5), h = G.hash2(c * 31 + r, Math.floor(S.t * 5 + own * 40) + r * 17);
         if (h < 0.18 && r) continue;
         const ch = NOISE[Math.floor(h * NOISE.length)];
-        const x = right ? edge + r * C : side ? edge - (r + 1) * C : c * C, y = side ? y0 + c * C : edge + r * C;
+        const x = side ? edge - (r + 1) * C : c * C, y = side ? y0 + c * C : edge + r * C;
         if (r === 0) R.cell(x, y, ch, K.spike, 0.6 + 0.4 * h);
         else R.cell(x, y, ch, colors[Math.floor(own * 4)], r === 1 ? 0.9 : 0.65);
       }

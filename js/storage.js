@@ -101,7 +101,7 @@ G.SaveFile = (function () {
   const MOVE_KIND = 'move';         // saves from the game's old address (G.Move below)
   const NAME = 'textscape-saves.json';
   const MAX_LEVELS = 500;
-  // Records other files keep (daily challenge, climb, ghosts...): name -> { all(): what goes in the
+  // Records other files keep (the climb, patch runs, ghosts...): name -> { all(): what goes in the
   // file, merge(raw): joins a file's part with what's here and returns true if anything came in (the
   // file isn't trusted: check everything), reset(): Options > Reset progress }
   const records = new Map();

@@ -44,7 +44,7 @@ G.Render = (function () {
 
   // One character in one color, cw x ch pixels (times scale: the editor's zoom). color can be
   // '#top>#bottom': from the first to the second down the letter (painted once, like any other).
-  let ink = null;   // while this is a color, everything is drawn in it (a daily challenge's twist)
+  let ink = null;   // while this is a color, everything is drawn in it (a patch run's bug)
   let flipY = 0;    // while drawing a world upside down: screen y is this minus y (see glyphPx)
   function glyph(chr, color, scale, over) {
     if (ink) color = ink;
@@ -216,7 +216,7 @@ G.Render = (function () {
     }
   }
 
-  // (flip: upside down, a daily challenge's twist)
+  // (flip: upside down, a patch run's bug)
   function clipView(flip) {
     ctx.save();
     ctx.beginPath();
@@ -302,6 +302,7 @@ G.Render = (function () {
     const put = (q) => {
       if (!q || typeof q.ch !== 'string' || !q.ch) return;
       // (free: something left behind in the room: it doesn't squash, stretch or lean with the @)
+      const al = q.a == null ? o.alpha : q.a * (o.alpha == null ? 1 : o.alpha);
       const sx = (!q.free && o.sx) || 1, sy = (!q.free && o.sy) || 1, kx = (!q.free && o.kx) || 0;
       const qc = q.color ? (q.fade ? q.color + '>' + color : q.color) : color;
       const chr = (m < 0 && MIRRORED[q.ch]) || q.ch;   // (else a hat made of / and \ stands on its head)
@@ -311,9 +312,9 @@ G.Render = (function () {
       dx -= kx * dy;   // the @'s slant: parts higher up move further sideways, as its letter does
       const k = kx + (q.k || 0) * m;
       if (q.r) {       // turned (q.r degrees, clockwise) around its middle, then slanted like the others
-        const w = cw * s * sx, h = ch * s * sy, a = o.alpha;
+        const w = cw * s * sx, h = ch * s * sy;
         ctx.save();
-        if (a != null && a < 1) ctx.globalAlpha = a;
+        if (al != null && al < 1) ctx.globalAlpha = al;
         // (moved, slanted and turned in one call: the wings do this 26 times a frame)
         const turn = q.r * m * Math.PI / 180, cos = Math.cos(turn), sin = Math.sin(turn);
         ctx.transform(cos - k * sin, sin, -sin - k * cos, cos, Math.round(bx + dx), Math.round(by + dy));
@@ -322,7 +323,7 @@ G.Render = (function () {
         return;
       }
       // glyphPx scales and slants around the cell's bottom middle: put the part's middle at (bx + dx, by + dy)
-      glyphPx(chr, qc, bx + dx - cw / 2, by + dy + ch * s * sy / 2 - ch, o.alpha, s * sx, s * sy, k);
+      glyphPx(chr, qc, bx + dx - cw / 2, by + dy + ch * s * sy / 2 - ch, al, s * sx, s * sy, k);
     };
     try {
       for (const q of look.parts || []) put(q);

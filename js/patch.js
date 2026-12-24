@@ -6,7 +6,7 @@
 //   G.Patch.make(seed, day)   { rooms: [{ lv, room, flip }], level }: the same seed gives the same rooms
 //   G.Patch.offer(seed, i, n) all patches in the order they are offered after room i (n: 1 = the extra one)
 //   G.Patch.start(o)          starts a run: { kind: 'random' | 'day', seed }
-//   G.Patch.summary()         { best, bestDay, runs, bugs, all }   (all: how many rooms there are)
+//   G.Patch.summary()         { best, bestDay, days, runs, bugs, all }   (all: how many rooms there are)
 // The patches never touch the player's code or G.Settings: they are the mode's own settings, its guard
 // (see js/game.js) and small changes to the player's speed after a step.
 G.Patch = (function () {
@@ -39,7 +39,8 @@ G.Patch = (function () {
     BUG_EVERY: 5, FASTER: 1.15,
     // after a run
     WAIT: 0.4,             // jump and Enter do nothing for this long, so a last jump can't restart
-    KEEP_DAYS: 30,         // days of the run of the day that are remembered
+    KEEP_DAYS: 60,         // days of the run of the day that are remembered
+    DAY_COUNTS: 5,         // rooms to clear in a run of the day, for the day to count (achievements)
   };
   const MILES = { 10: '10 rooms! That is a good run.', 20: '20 rooms! Few get this far.', 30: '30 rooms! What a build.', 40: '40 rooms! Is this still you playing?', 50: '50 rooms! Almost all of them.' };
   const DAY_MILES = { 10: '10 rooms! That is a good run.', 20: '20 rooms! Almost there.' };
@@ -73,7 +74,7 @@ G.Patch = (function () {
     fast: { name: 'overclocked', text: 'the game runs 15% faster', rooms: 3 },
     strict: { name: 'strict mode', text: 'a death costs 2 lives', rooms: 3 },
   };
-  const LIGHT = { dark: { r: 13, a: 0.94 }, flash: { r: 9, a: 0.96 } };   // (as in the daily's twists)
+  const LIGHT = { dark: { r: 13, a: 0.94 }, flash: { r: 9, a: 0.96 } };   // the light: how far you see, how dark the rest is
   const FLASH = 1.2, FLASH_IN = 0.08, FLASH_FULL = 0.35;
 
   // ---------- which rooms ----------
@@ -82,7 +83,7 @@ G.Patch = (function () {
     for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
     return a;
   }
-  // every room that can come: { lv: index of the level, room: index in it, secs }. As in the daily: not
+  // every room that can come: { lv: index of the level, room: index in it, secs }: not
   // level 10 (it explains things with demos and signs), nor 20-3 (the sealed door).
   let rooms = null;
   function pool() {
@@ -175,7 +176,7 @@ G.Patch = (function () {
     return JSON.stringify(rec) !== before;
   }
   G.SaveFile.addRecords('patch', { all, merge, reset: () => save({}) });
-  const summary = () => { const r = all(); return { best: r.best, bestDay: r.bestDay, runs: r.runs, bugs: r.bugs, all: pool().length }; };
+  const summary = () => { const r = all(); return { best: r.best, bestDay: r.bestDay, days: Object.values(r.days).filter(d => d.c >= T.DAY_COUNTS).length, runs: r.runs, bugs: r.bugs, all: pool().length }; };
 
   // ---------- a run (a mode of G.Play, see js/game.js) ----------
   const NAMES = { random: 'Patch run', day: 'Run of the day' };

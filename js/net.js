@@ -561,7 +561,7 @@ G.Net = (function () {
 
   // ---------- what we send ----------
   // Levels are matched by content: the game's own by their id (b: main ones, x: mirrored, u: community
-  // ones), a daily challenge by its day (d:), a tower by its seed (t:), a chase or a boss (s:), a room being practiced (p:),
+  // ones), a tower by its seed (t:), a chase (s:), a room being practiced (p:),
   // a party game's arena (g:), a patch run by its seed (q:),
   // others by a hash of their maps (and the cells' numbers),
   // so two players with the same custom level see each other in it.
@@ -745,8 +745,9 @@ G.Net = (function () {
     }
     if (/^p:/.test(p.lv)) { say(p.name + ' is practicing one room', K.textDim); return; }
     if (/^g:/.test(p.lv)) { say(p.name + ' is in a party game: join the next round', K.textDim); return; }
-    if (/^[dtq]:/.test(p.lv)) { say(p.name + ' is in ' + ({ d: 'a daily challenge', t: 'a tower', q: 'a patch run' })[p.lv[0]] + ': start it from the title screen', K.textDim); return; }
-    if (/^[bxs]:/.test(p.lv)) { say(p.name + ' is in a level this version of the game does not have', K.warn); return; }
+    if (/^[tq]:/.test(p.lv)) { say(p.name + ' is in ' + ({ t: 'a tower', q: 'a patch run' })[p.lv[0]] + ': start it from the title screen', K.textDim); return; }
+    // (d: a daily challenge, up to 2.0)
+    if (/^[bxsd]:/.test(p.lv)) { say(p.name + ' is in a level this version of the game does not have', K.warn); return; }
     const have = customLevel(p.lv);
     if (have) return play(have.level, have.key, p.lv, p.r);
     askFor(p, p.lv);
