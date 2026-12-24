@@ -17,6 +17,8 @@ G.Play = (function () {
         if (!G.Settings.screenShake) return;   // Options > Screen shake (dashes, deaths, springs)
         S.shake.amt = Math.max(S.shake.amt, amt); S.shake.t = Math.max(S.shake.t, dur || 0.15);
       },
+      // you are about to die: a mode or plugin may stop it (not when you asked for it with retry)
+      guard: () => !S.givingUp && hook('guard'),
       onDeath(p) {
         S.run.deaths++;
         S.run.roomDeaths++;
@@ -30,6 +32,7 @@ G.Play = (function () {
         G.Stats.flush();
         hook('death');
       },
+      warp() { S.rush = 0.35; },   // (through a portal: the camera hurries after you)
       // the player and the objects report what you did (achievements, lifetime counts)
       count(what) {
         if (what === 'dash') S.run.dashes++;
@@ -86,6 +89,8 @@ G.Play = (function () {
   //   update(S, dt)         after every step, also while a room change slides past or you are dead
   //   death(S)              you just died
   //   respawn(S)   true     the death animation is over: called on every step until something happens
+  //   guard(S)     true     you are about to die: true stops it (out of a pit you are thrown back up;
+  //                         anywhere else it's asked again on the next step, while you still touch it)
   //   retry(S)     true     the retry key, or Retry room in the pause menu (also while dead)
   //   finish(S, res) true   out of the last room, before anything is saved (res: see finishLevel)
   //   done(S, res)          the same after saving (res.newBest, res.best); not in the editor
@@ -94,13 +99,20 @@ G.Play = (function () {
   //                         in front of everything (a: how far between two steps, for smooth movement)
   //   screen(S, R)          draw on the screen grid, over the HUD
   // Only for a mode:
+  //   settings(S)           the settings the player and the room run with (world.settings) instead of
+  //                         G.Settings: Object.assign({}, G.Settings, { airDashes: 2 }). Asked on every
+  //                         step: keep one object and change it. They don't mark the run as assisted
   //   view(S)               { flip: upside down, ink: a color for everything, dark: { r: cells, a: 0..1 } }
   //   hud(S)                { left, right }: other text for the top line
+  //   busy(S)               true while it reads the keys itself (a choice): no chat and no emotes then
   //   noProgress: true      best times, collectibles and unlocks are left alone
   //   after: 'name'         the scene shown after the last room instead of 'stats'
   //   again: 'Start again'  the pause menu's name for Retry room
+  //   noRetry: true         there is no retry: the pause menu and the keys bar don't offer it
   //   leave(S), leaveLabel  where the pause menu's Quit goes, and its name
   // S.hold = seconds: you stand still and the clock waits (a countdown).
+  // G.Play.restart() begins the whole run again, under a wipe: clock, deaths, ghost, everything (what a death
+  // in a boss fight does: from respawn). start and stop are called as for any new run.
   const plugins = [];
   function hook(name, ...args) {
     for (const m of S.mods || []) if (m[name] && m[name](S, ...args) === true) return true;
@@ -113,8 +125,10 @@ G.Play = (function () {
     hook('stop');
   }
   const saves = () => !S.fromEditor && !(S.mode && S.mode.noProgress);
+  const rules = () => (S.mode && S.mode.settings && S.mode.settings(S)) || G.Settings;
+  function giveUp() { S.givingUp = true; S.player.die(S.world); S.givingUp = false; }
 
-  // arg: { level, key, startRoom, fromEditor, spawnAt: {cx, cy}, netKey, mode }
+  // arg: { level, key, startRoom, fromEditor, spawnAt: {cx, cy}, netKey, mode, again: true from restart() }
   function enter(arg) {
     if (arg.resume) return;
     quit();
@@ -123,6 +137,7 @@ G.Play = (function () {
     S.live = true; S.hold = 0; S.roomIndex = -1;
     S.level = arg.level;
     S.key = arg.key;
+    S.again = !!arg.again;   // a new try: no banner and no hints
     S.fromEditor = !!arg.fromEditor;
     S.spawnRoom = arg.startRoom || 0;
     S.spawnAt = arg.spawnAt || null;
@@ -145,7 +160,7 @@ G.Play = (function () {
     S.checkpoint = null;
     hook('start');
     loadRoom(S.spawnRoom);
-    showCard();
+    if (!S.again) showCard();
   }
 
   // "room 2/3: name" banner when entering a room, plus the room's hint lines (if any)
@@ -177,14 +192,14 @@ G.Play = (function () {
     const sp = cp || ((S.spawnAt && i === S.spawnRoom) ? S.spawnAt : room.spawn);
     const pos = G.Level.spawnPos(room, sp.cx, sp.cy);
     const p = new G.Player(pos.x, pos.y);
-    S.world.settings = G.Settings;
+    S.world.settings = rules();
     S.world.room = room;
     S.world.player = p;
     const m = p.maxDashes(S.world);
     p.dashes = m === Infinity ? 1 : m;
     S.room = room; S.player = p;
     S.near = room.def.tall ? room.objects.map(reach) : null;
-    S.fx.clear();
+    S.fx.clear(); S.rush = 0;
     const c = camTarget();
     S.camX = c.x; S.camY = c.y;
     S.prevCamX = c.x; S.prevCamY = c.y;
@@ -203,9 +218,23 @@ G.Play = (function () {
   // back after a death: the same room again, with your respawn effect (under the wipe as it lifts)
   function respawn() {
     loadRoom(S.roomIndex);
+    comeBack();
+  }
+  function comeBack() {
     S.spawnT = 0;
     const p = S.player;
     S.fx.spawn(p.x + p.w / 2, p.y + p.h - C / 2, S.fx.myColors(), S.fx.worn('spawn'));
+  }
+
+  // the same run from its very start: see the comment above plugins
+  function restart() {
+    startWipe(() => {
+      const got = S.run.unlocked;
+      enter({ level: S.level, key: S.key, startRoom: S.spawnRoom, fromEditor: S.fromEditor, spawnAt: S.spawnAt, netKey: S.netKey, mode: S.mode, again: true });
+      S.run.unlocked = got;   // (the results screen still names them)
+      comeBack();
+      S.trans = { type: 'wipe', t: 0.5, dur: 0.45, midDone: true, waits: true };   // (it lifts; the clock starts after it)
+    });
   }
 
   function camTarget() {
@@ -235,8 +264,8 @@ G.Play = (function () {
     }
     if (inp.hit.debug) S.debug = !S.debug;
     for (const ev of inp.events) if (!ev.repeat) G.Binds.noteKey(ev.code);   // the bar shows the keys you use
-    if (inp.hit.chat && G.Net && G.Net.connected) G.Net.chatPrompt();
-    if (!S.done && !(S.hold > 0)) S.run.time += dt;
+    if (inp.hit.chat && G.Net && G.Net.connected && !(S.mode && S.mode.busy && S.mode.busy(S))) G.Net.chatPrompt();
+    if (!S.done && !(S.hold > 0) && !(S.trans && S.trans.waits)) S.run.time += dt;
     if (G.assistActive()) S.run.assisted = true;
     if (!S.done && counted()) G.Stats.add('time', dt);
 
@@ -250,7 +279,8 @@ G.Play = (function () {
     }
     if (S.shake.t > 0) { S.shake.t -= dt; if (S.shake.t <= 0) S.shake.amt = 0; }
 
-    const sdt = dt * G.Settings.speed;
+    S.world.settings = rules();
+    const sdt = dt * S.world.settings.speed;
     const p = S.player;
     if (S.hold > 0) {   // (a countdown)
       S.hold = Math.max(0, S.hold - dt);
@@ -260,7 +290,7 @@ G.Play = (function () {
     }
     if (inp.hit.retry) {
       if (hook('retry')) return;
-      if (p.state !== 'dead') p.die(S.world);
+      if (p.state !== 'dead') giveUp();
     }
     if ((inp.hit.prevRoom || inp.hit.nextRoom) && p.state !== 'dead' && !S.mode) {
       const n = S.level.rooms.length;
@@ -285,7 +315,8 @@ G.Play = (function () {
     } else for (const o of S.room.objects) o.update(sdt, S.world);
     S.fx.update(sdt);
     if (p.state !== 'dead') checkBounds();
-    const c = camTarget(), k = 1 - Math.exp(-sdt * 7);
+    if (S.rush > 0) S.rush -= sdt;
+    const c = camTarget(), k = 1 - Math.exp(-sdt * (S.rush > 0 ? 22 : 7));
     S.camX += (c.x - S.camX) * k;
     S.camY += (c.y - S.camY) * k;
     // without any input or movement (a key held or pressed, or the @ going anywhere)
@@ -299,11 +330,9 @@ G.Play = (function () {
     const p = S.player, r = S.room;
     if (p.y > r.ph) {
       if (r.bottomExit || hiddenExit(0, 1)) return exitRoom(0, 1);
-      if (G.Settings.invincible) {
-        p.y = r.ph - p.h; p.remY = 0; p.vy = -330; p.state = 'normal'; p.refillDash(S.world);
-        return;
-      }
-      p.die(S.world);
+      if (!S.world.settings.invincible) p.die(S.world);
+      if (p.state === 'dead') return;
+      p.y = r.ph - p.h; p.remY = 0; p.vy = -330; p.state = 'normal'; p.refillDash(S.world);   // (invincible, or a guard)
       return;
     }
     const cx = p.x + p.w / 2;
@@ -377,7 +406,7 @@ G.Play = (function () {
 
   function retryRoom() {
     if (hook('retry')) return;
-    if (S.player && S.player.state !== 'dead') S.player.die(S.world);
+    if (S.player && S.player.state !== 'dead') giveUp();
   }
 
   const YOU = {};   // (your @ is a new one in every room: what you wear goes on swinging)
@@ -466,7 +495,7 @@ G.Play = (function () {
     let parts = S.fromEditor
       ? [['Esc', 'back to editor'], [b.shown('retry'), 'retry'], ['F1', 'debug']]
       : [[b.moveKeys(), 'move'], [b.shown('jump'), 'jump'], [b.shown('dash'), 'dash'], [b.shown('grab'), 'grab'], [b.shown('retry'), 'retry'], ['Esc', 'pause']];
-    parts = parts.filter(q => q[0]);   // (an action with no key)
+    parts = parts.filter(q => q[0] && !(q[1] === 'retry' && S.mode && S.mode.noRetry));   // (an action with no key)
     const width = (list) => list.reduce((n, q) => n + q[0].length + 1 + q[1].length, 0) + 2 * (list.length - 1);
     while (parts.length > 1 && width(parts) > cols) parts.pop();   // long key names: drop the last ones
     let col = Math.max(0, Math.floor((cols - width(parts)) / 2));
@@ -520,7 +549,7 @@ G.Play = (function () {
   function leave() { G.Stats.flush(); }
 
   return {
-    enter, update, draw, retryRoom, leave, quit, plugins,
+    enter, update, draw, retryRoom, restart, leave, quit, plugins,
     get state() { return S; },
   };
 })();
@@ -593,12 +622,13 @@ G.Game = (function () {
     G.Binds.load();
     G.Render.init(document.getElementById('screen'));
     G.builtinProblems = [];
-    [].concat(G.TEST_LEVELS, G.SECRET_LEVEL || [], G.COMMUNITY_LEVELS || []).forEach((lv) => {
+    [].concat(G.TEST_LEVELS, G.SECRET_LEVEL || [], G.CHASE_LEVELS || [], G.COMMUNITY_LEVELS || []).forEach((lv) => {
       const v = G.Level.validateLevel(lv);
       G.builtinProblems.push(...v.errors);
     });
     G.builtinProblems.forEach((e) => console.error('[level check] ' + e));
     G.Move.start();   // saves brought from the old address (#move=...): the title screen asks
+    G.Share.start();  // a link to a level (#level=...): the title screen asks
 
     const q = new URLSearchParams(location.search);
     if (q.has('selftest')) {
@@ -606,11 +636,11 @@ G.Game = (function () {
     } else if (q.has('room') && !q.has('level') && scenes.multi) {
       setScene('multi', { back: 'title', join: q.get('room'), on: q.get('on') || '' });   // an invite link: join that game (on: which server)
     } else if (q.has('level') && G.devLocal()) {   // (testing, on local pages only: on the website it would skip the locks)
-      const all = [].concat(G.TEST_LEVELS, G.SECRET_LEVEL || []);
+      const all = [].concat(G.TEST_LEVELS, G.SECRET_LEVEL || [], G.CHASE_LEVELS || []);
       const li = G.clamp(parseInt(q.get('level'), 10) || 0, 0, all.length - 1);
       const lv = all[li];
       const ri = G.clamp(parseInt(q.get('room'), 10) || 0, 0, lv.rooms.length - 1);
-      setScene('play', { level: lv, key: G.Levels.key(lv), startRoom: ri });
+      setScene('play', { level: lv, key: G.Levels.keyOf(lv), startRoom: ri });
     } else if (q.has('scene')) {
       const s = q.get('scene');
       if (s === 'editor') {

@@ -38,7 +38,7 @@ G.Climb = (function () {
   const PLAIN = { id: 'plain', d: 1, map: [SEAM, OPEN, OPEN, SEAM, OPEN, OPEN, SEAM, OPEN, OPEN, SEAM, OPEN, OPEN] };   // (only if there are no pieces at all)
 
   // pieces that can be used: right size, and nothing that works for a whole room at once or ends a run
-  const usable = (p) => !!p && Array.isArray(p.map) && p.map.length > 2 && p.map.every(r => typeof r === 'string' && r.length === W && !/[@FkD=]/.test(r));
+  const usable = (p) => !!p && Array.isArray(p.map) && p.map.length > 2 && p.map.every(r => typeof r === 'string' && r.length === W && !/[@FkD=O]/.test(r));
   let lists = null, listsOf = null;
   // [easy, medium, hard]: [{ rows, turned }] (worked out once)
   function pools() {
@@ -207,19 +207,27 @@ G.Climb = (function () {
   }
   // The static: every cell keeps its character for a while, each at its own moment, so it shimmers
   // instead of flashing. Its top edge is in the danger color.
+  // side: it comes from the left (js/chase.js; true) or from the 'right' (js/boss.js) instead, m.x its edge.
   const NOISE = '#%@*+=:.;';
-  function drawStatic(S, R, a, m) {
-    const top = m.py + (m.y - m.py) * a, camY = camYOf(S, a), at = (top - camY) / C;   // (rows below the view's top)
-    if (at > VH + 1) return;
-    R.fillCells(0, CFG.VIEW_TOP + Math.max(0, at), W, VH, G.bgA(0.82));
+  function drawStatic(S, R, a, m, side) {
+    const right = side === 'right', edge = side ? m.px + (m.x - m.px) * a : m.py + (m.y - m.py) * a;
+    const camX = S.prevCamX + (S.camX - S.prevCamX) * a, camY = camYOf(S, a);
+    // at: where its edge is in the view (columns, or rows); r: how deep in the static (0: its edge), c: along the edge
+    const at = side ? (edge - camX) / C : (edge - camY) / C;
+    if (right ? at >= W : side ? at <= 0 : at > VH + 1) return;
+    const x0 = right ? Math.max(0, at) : 0;
+    if (side) R.fillCells(x0, CFG.VIEW_TOP, right ? W - x0 : Math.min(W, at), VH, G.bgA(0.82));
+    else R.fillCells(0, CFG.VIEW_TOP + Math.max(0, at), W, VH, G.bgA(0.82));
     const colors = [K.wallInner, K.textDim, K.wallInner, K.wall];
-    for (let r = Math.max(0, Math.floor(-at)); at + r < VH; r++) {
-      for (let c = 0; c < W; c++) {
+    const from = Math.max(0, Math.floor(side && !right ? at - W : -at)), to = right ? W - at : side ? at : VH - at, n = side ? VH + 1 : W, y0 = Math.floor(camY / C) * C;
+    for (let r = from; r < to; r++) {
+      for (let c = 0; c < n; c++) {
         const own = G.hash2(c * 7 + 1, r * 13 + 5), h = G.hash2(c * 31 + r, Math.floor(S.t * 5 + own * 40) + r * 17);
         if (h < 0.18 && r) continue;
         const ch = NOISE[Math.floor(h * NOISE.length)];
-        if (r === 0) R.cell(c * C, top, ch, K.spike, 0.6 + 0.4 * h);
-        else R.cell(c * C, top + r * C, ch, colors[Math.floor(own * 4)], r === 1 ? 0.9 : 0.65);
+        const x = right ? edge + r * C : side ? edge - (r + 1) * C : c * C, y = side ? y0 + c * C : edge + r * C;
+        if (r === 0) R.cell(x, y, ch, K.spike, 0.6 + 0.4 * h);
+        else R.cell(x, y, ch, colors[Math.floor(own * 4)], r === 1 ? 0.9 : 0.65);
       }
     }
   }
@@ -227,10 +235,12 @@ G.Climb = (function () {
   function drawWarning(S, R, m) {
     const p = S.player, far = (m.y - p.y - p.h) / C;
     if (m.res || m.wait == null || m.wait > 0 || far > T.WARN || (m.y - S.camY) / C < VH) return;
-    const text = ' static ' + Math.max(1, Math.ceil(far)) + ' below ';
+    warn(R, ' static ' + Math.max(1, Math.ceil(far)) + ' below ', far < 15);
+  }
+  function warn(R, text, near) {
     const r = CFG.VIEW_TOP + VH - (G.Net && G.Net.connected ? 2 : 1);   // (the online tag is in the last row)
     R.fillCells(Math.floor((W - text.length) / 2), r, text.length, 1, G.bgA(0.85));
-    R.textCenter(r, text, far < 15 ? K.spike : K.warn);
+    R.textCenter(r, text, near ? K.spike : K.warn);
   }
 
   // ---------- the result, over the frozen tower ----------
@@ -292,5 +302,5 @@ G.Climb = (function () {
   G.Game.register('climb', menu);
   G.Game.register('climbover', over);
 
-  return { tower, start, summary, T, reload: () => { rec = null; } };
+  return { tower, start, summary, T, drawStatic, warn, reload: () => { rec = null; } };
 })();

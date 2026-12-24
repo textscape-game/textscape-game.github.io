@@ -28,6 +28,8 @@ const NODASH_LEVEL = 8;   // (checked with the solver: every room of it works wi
 //      c.worn(), c.slots  how many cosmetic slots have something other than their default; how many there are
 //      c.daily, c.climb, c.party, c.seasons, c.medals   the modes' own summaries ({} while there is
 //        none): G.Daily.summary(), G.Climb..., G.Party..., G.Seasons..., G.Medals.counts()
+//      c.games, c.patch, c.boss   the same for G.Games ({ played, wins }), G.Patch ({ best, bestDay, runs,
+//        bugs }) and G.Boss ({ backspace, pen, null }: true once beaten without assists)
 //      c.run              null unless something in a run caused this check (never in the editor):
 //        { index (the main level, 0-19, or -1), clean (no assists, started in room 1), finished,
 //          time, deaths, dashes, jumps, got, total (collectibles: this run, the level), roomDeaths,
@@ -65,6 +67,16 @@ G.ACHIEVEMENTS = (function () {
   const goldLevels = (c) => c.main.filter(l => c.medal(G.Levels.key(l)) === 'gold').length;
   // (a daily's gold counts as a gold medal too)
   const golds = (c) => num(c.medals.gold) + num(c.daily.gold);
+  // Beating a level from the Extras page. Its name is looked up when it's read: that list loads later.
+  const extra = (id, name, level, called, more) => Object.assign({
+    id, name, check: (c) => c.best('s:' + level) != null,
+    get desc() { return 'Beat ' + ((G.CHASE_LEVELS || []).find(l => l.id === level) || { name: called }).name + ' without assists.'; },
+  }, more);
+  // the run is in a level with a boss fight
+  const bossLevel = () => {
+    const lv = G.Play.state.level;
+    return /^s:/.test(G.Play.state.key || '') && !!lv && lv.rooms.some(r => r.boss);
+  };
   // hidden codes there are to find
   const codes = () => num(G.Seasons && G.Seasons.CODES) || Infinity;
 
@@ -139,6 +151,21 @@ G.ACHIEVEMENTS = (function () {
     reach('race1', 'On Your Marks', 'Finish a race with other players.', (c) => c.party.races, 1, { stars: 2 }),
     reach('racewin', 'First Place', 'Win a race.', (c) => c.party.wins, 1),
     reach('emotes20', 'Talkative', 'Use 20 emotes.', (c) => c.party.emotes, 20, { stars: 1 }),
+
+    // ---- the modes of 2.0 ----
+    extra('signal', 'Good Reception', 's01', 'Signal Lost', { stars: 2 }),
+    extra('blocks', 'Typesetter', 's05', 'Moving Type'),
+    reach('bossback', 'Escape Key', 'Beat the boss Backspace without assists.', (c) => (c.boss.backspace === true ? 1 : 0), 1),
+    reach('bosspen', 'Full Marks', 'Beat the boss Red Pen without assists.', (c) => (c.boss.pen === true ? 1 : 0), 1),
+    reach('bossnull', 'Not Null', 'Beat the boss Null without assists.', (c) => (c.boss.null === true ? 1 : 0), 1),
+    { id: 'bossclean', name: 'Boss Material', desc: 'Beat any boss without its checkpoint.', stars: 3,
+      check: (c) => deathless(c) && bossLevel() && !G.Play.state.checkpoint },   // (a death without one starts a new run: 0 deaths)
+    reach('patch10', 'Patched Up', 'Clear 10 rooms in one patch run.', (c) => c.patch.best, 10, { stars: 2 }),
+    reach('patch20', 'Stable Build', 'Clear 20 rooms in one patch run.', (c) => c.patch.best, 20, { stars: 3 }),
+    reach('bugs5', "It's a Feature", 'Survive 5 bugs in patch runs.', (c) => c.patch.bugs, 5),
+    reach('games1', 'Player Two', 'Play a party game with other players.', (c) => c.games.played, 1, { stars: 1 }),
+    reach('gameswin', 'Good Game', 'Win a party game.', (c) => c.games.wins, 1, { stars: 2 }),
+    reach('games10', 'Party Animal', 'Play 10 party games.', (c) => c.games.played, 10),
     // (once is enough, any year)
     { id: 'winter', name: 'Snowed In', desc: 'See the title screen between December 1 and January 6.', check: (c) => c.seasons.winter === true },
     { id: 'halloween', name: 'Spooky', desc: 'See the title screen between October 20 and November 1.', check: (c) => c.seasons.halloween === true },

@@ -1,14 +1,15 @@
 'use strict';
-// Multiplayer extras: emotes (keys 1-6) and races. Nothing here is known to the server: it all goes
+// Multiplayer extras: emotes (keys 1-6), invitations and races (the party games themselves: js/games.js). Nothing here is known to the server: it all goes
 // through G.Net.event, which reaches everyone else in the game. A message can be lost, come late or
 // twice, or be made up by a changed copy of the game, so each one is checked, and a second one like
 // it changes nothing.
 //
-// A race: someone in a level invites everyone (pause > Invite to a race), whoever says yes is in, up to
+// A race: someone in a level invites everyone (pause > Invite to a game), whoever says yes is in, up to
 // 16 players. In a level the first one through wins, in a tower the highest. Message by message ({ k: 'race', a, race: its id, ... }):
 //   inv { lv, ln }     an invitation: a level of the game (b: x: u:), a tower (t:<seed>) or a level
 //                      somebody made (h:<hash>; ln: its name). Whoever joins and doesn't have that one
-//                      gets it from the inviter first (G.Net.askFor), and only then says yes
+//                      gets it from the inviter first (G.Net.askFor), and only then says yes. Or a
+//                      party game (g:<kind>:<arena>): the same up to go, then js/games.js takes over
 //   yes, no            the answers (no after yes: stepped out again); everyone counts who is in
 //   off                called off before the start
 //   go { with: [ids] } from whoever invited: these players start now
@@ -89,6 +90,7 @@ G.Party = (function () {
     const e = emotes.get(id), t = e ? clock - e.at : EMOTE_TIME;
     if (t >= EMOTE_TIME) return;
     const [text, color] = EMOTES[e.n - 1];
+    if (G.Games && G.Games.marked(id)) y -= C * 1.1;   // (above the mark of whoever is it)
     const a = Math.min(1, t / 0.12, (EMOTE_TIME - t) / 0.6) * (alpha == null ? 1 : alpha);
     if (a > 0) R().label(x, y - C - 5 * t / EMOTE_TIME, [[text, K[color]]], a, 0.85);
   }
@@ -101,10 +103,11 @@ G.Party = (function () {
   }
 
   // ---------- what a race is on ----------
-  // -> { tower, seed, level, key: what it's played under, name, locked, cant: why I can't join,
+  // -> { tower, seed, level, game: a party game's kind, arena, key: what it's played under, name, locked, cant: why I can't join,
   //   need: it has to be sent first } or null (not something to race on)
   function about(lv, ln) {
     if (typeof lv !== 'string') return null;
+    if (/^g:/.test(lv)) return G.Games ? G.Games.about(lv) : null;
     if (/^h:[a-z0-9]{2,20}$/.test(lv)) {
       const have = N().customLevel(lv);
       return Object.assign({ name: madeName(ln), cant: '', need: !have }, have);
@@ -131,8 +134,9 @@ G.Party = (function () {
   const send = (a, id, more) => N().event(Object.assign({ k: 'race', a, race: id }, more));
   const others = () => N().players.filter(p => !N().isMuted(p));
   const racing = () => !!race && !race.over;
-  function canStart() { return N().connected && others().length > 0 && !racing() && !own && !joined && !toStart && !open.size; }
-  const canInvite = () => canStart() && !!here();
+  const gaming = () => !!G.Games && G.Games.playing();
+  function canStart() { return N().connected && others().length > 0 && !racing() && !gaming() && !own && !joined && !toStart && !open.size; }
+  const canInvite = () => canStart() && S().live && !S().fromEditor;   // (the pause menu's entry)
 
   // ---------- inviting ----------
   function invite(at) {
@@ -161,13 +165,14 @@ G.Party = (function () {
     own = null;
     const ids = [N().id].concat([...o.yes]).slice(0, MAX_RACERS);
     send('go', o.id, { with: ids });
-    begin(o.id, o.lv, o.info, ids);
+    begin(o.id, o.lv, o.info, ids, N().id);
   }
 
   // ---------- being invited ----------
   function onInvite(m, p) {
+    if (open.has(m.race) || clock - (lastAsk.has(p.id) ? lastAsk.get(p.id) : -99) < 3) return;
     const info = about(m.lv, m.ln);
-    if (!info || open.has(m.race) || clock - (lastAsk.has(p.id) ? lastAsk.get(p.id) : -99) < 3) return;
+    if (!info) return;
     lastAsk.set(p.id, clock);
     dropFrom(p.id);          // (one from each player)
     open.set(m.race, { from: p.id, until: clock + ASK + GRACE, yes: new Set() });
@@ -178,7 +183,7 @@ G.Party = (function () {
       callOff();
       raceMsg(p.name + ' was a moment faster');
     }
-    const busy = joined || toStart || (racing() && race.me.state === 'run');
+    const busy = joined || toStart || gaming() || (racing() && race.me.state === 'run');
     if (busy || info.cant) send('no', m.race);
     if (busy) return;
     asks.push({ id: m.race, from: p.id, name: p.name, color: p.color, lv: m.lv, info, until: clock + (info.cant ? 6 : ASK) });
@@ -227,6 +232,7 @@ G.Party = (function () {
     return G.Binds.usesOf(y).length || G.Binds.usesOf(n).length ? ['Digit8', 'Digit9', '8', '9'] : [y, n, 'Y', 'N'];
   }
 
+  const word = (q) => (q.info.game ? 'game' : 'race');
   function onRace(m, p) {
     if (typeof m.race !== 'string' || !/^[a-z0-9]{4,12}$/.test(m.race)) return;
     const id = m.race, a = m.a;
@@ -249,11 +255,11 @@ G.Party = (function () {
       if (!joined || joined.id !== id) return;
       const j = joined;
       joined = null;
-      if (a === 'off') { N().say('the race was called off', K.textDim); return; }
+      if (a === 'off') { N().say('the ' + word(j) + ' was called off', K.textDim); return; }
       const here = N().players, ids = [...new Set(m.with.slice(0, MAX_RACERS))].filter(i => i === N().id || here.some(q => q.id === i));
-      if (!ids.includes(N().id)) { N().say('the race started without you', K.warn); return; }
+      if (!ids.includes(N().id)) { N().say('the ' + word(j) + ' started without you', K.warn); return; }
       if (!ids.includes(p.id)) ids.unshift(p.id);
-      toStart = { id, lv: j.lv, info: j.info, ids: ids.slice(0, MAX_RACERS) };
+      toStart = { id, lv: j.lv, info: j.info, ids: ids.slice(0, MAX_RACERS), from: p.id };
       return;
     }
     if (!race || race.over || race.id !== id) return;
@@ -272,6 +278,7 @@ G.Party = (function () {
   function onEvent(m, p) {
     if (!m || typeof m !== 'object' || !p) return;
     if (m.k === 'race') onRace(m, p);
+    else if (m.k === 'game') { if (G.Games) G.Games.onEvent(m, p); }
     else if (m.k === 'emote' && Number.isInteger(m.n) && m.n >= 1 && m.n <= EMOTES.length) {
       const e = emotes.get(p.id);
       if (!e || clock - e.at >= EMOTE_IN) showEmote(p.id, m.n);
@@ -279,7 +286,15 @@ G.Party = (function () {
   }
 
   // ---------- the race ----------
-  function begin(id, lv, info, ids) {
+  function begin(id, lv, info, ids, from) {
+    if (info.game) {
+      if (race && !race.over) giveUp();
+      joined = null; asks = [];
+      if (G.UI.modalOpen) G.UI.closeModal();
+      if (G.Input.capturing) G.Input.cancelCapture();
+      G.Games.start({ id, kind: info.game, arena: info.arena, ids, ref: from });
+      return;
+    }
     const me = { id: N().id, name: N().conf().name || 'you', color: N().myColor(), state: 'run', v: 0, time: 0, assisted: false };
     const racers = new Map([[me.id, me]]);
     for (const p of others()) if (ids.includes(p.id)) racers.set(p.id, { id: p.id, name: p.name, color: p.color, state: 'run', v: 0, time: 0, assisted: false });
@@ -400,20 +415,22 @@ G.Party = (function () {
       own = null; joined = null; toStart = null; asks = []; hinted = false; onFor = 0;
       open.clear(); lastAsk.clear(); emotes.clear();
       if (race && !race.over) checkRace(dt, missed);
+      if (G.Games) G.Games.update(dt, missed);
       return;
     }
     for (const [id, e] of emotes) if (id && clock - e.at > EMOTE_TIME) emotes.delete(id);
     const here = N().players, isHere = (id) => N().status !== 'on' || here.some(p => p.id === id);
     for (const [id, o] of open) if (clock > o.until || !isHere(o.from)) open.delete(id);
     asks = asks.filter(q => clock < q.until && isHere(q.from));
-    if (joined && (clock > joined.until || !isHere(joined.from))) { joined = null; N().say('the race did not start', K.textDim); }
+    if (joined && (clock > joined.until || !isHere(joined.from))) { const w = word(joined); joined = null; N().say('the ' + w + ' did not start', K.textDim); }
     keys();
     if (own) checkOwn();
-    if (toStart) { const t = toStart; toStart = null; begin(t.id, t.lv, t.info, t.ids); }
+    if (toStart) { const t = toStart; toStart = null; begin(t.id, t.lv, t.info, t.ids, t.from); }
     if (race && !race.over) checkRace(dt, missed);
+    if (G.Games) G.Games.update(dt, missed);
     if (!hinted && G.Game.scene === 'play' && N().connected && here.length) {
       onFor += dt;
-      if (onFor > 2) { hinted = true; N().say('emotes, keys 1-6:  ' + EMOTES.map(e => e[0]).join('  '), K.textDim, 8); if (canInvite()) N().say('race them:  Esc > Invite to a race', K.textDim, 8); }
+      if (onFor > 2) { hinted = true; N().say('emotes, keys 1-6:  ' + EMOTES.map(e => e[0]).join('  '), K.textDim, 8); if (canInvite()) N().say('play with them:  Esc > Invite to a game', K.textDim, 8); }
     }
   }
   function keys() {
@@ -427,7 +444,8 @@ G.Party = (function () {
         answer(ev.code === y);
         break;
       }
-      const e = G.Game.scene === 'play' && G.Play.state.live ? emoteKey(ev.code) : 0;
+      const s = S(), busy = s.mode && s.mode.busy && s.mode.busy(s);   // (the mode reads the number keys itself)
+      const e = G.Game.scene === 'play' && s.live && !busy ? emoteKey(ev.code) : 0;
       if (e) sendEmote(e);
     }
   }
@@ -439,7 +457,7 @@ G.Party = (function () {
     if (!q) return;
     const r = R(), [, , y, n] = answerKeys(), left = Math.max(1, Math.ceil(q.until - clock));
     const o = open.get(q.id), more = o ? o.yes.size : 0;   // (besides whoever invited and me)
-    const top = q.name.slice(0, 12) + (q === joined ? "'s race: " : ' invites you to race: ') + q.info.name;
+    const top = q.name.slice(0, 12) + (q.info.game ? (q === joined ? "'s game: " : ' invites you to ') : q === joined ? "'s race: " : ' invites you to race: ') + q.info.name;
     const low = q === joined ? "you're in" + (more ? ' with ' + (more + 1) + ' others' : '') + ', it starts soon   ' + n + ' step out'
       : q.info.cant ? q.info.cant + '   ' + n + ' close'
         : q.getting ? 'getting the level...   ' + n + ' never mind'
@@ -471,33 +489,85 @@ G.Party = (function () {
     r.label(CFG.VIEW_COLS * C / 2, 8 * C, [[n, K.accent]], s.hold > 0 ? 1 : 1 - s.run.time / 0.6, 4);
   }
 
-  // ---------- the inviter's screen: who is in ----------
+  // ---------- the inviter's screen: what to play, then who is in ----------
+  // arg: { back: 'pause', 'multi' (multiBack: that screen's own back) or 'games' (a round's results),
+  //   again: the kind of game to invite to right away }
   let msg = '';
+  let arenaAt = 0;             // the arena chosen in the menu: 0 random, then G.Games.arenas()
+  let lastArena = '';          // (random: not the same one twice in a row)
   function raceMsg(text) { msg = text; if (G.Game.scene !== 'race') N().say(text, K.textDim); }
+  function gameOffer(kind) {
+    const a = G.Games.arenas()[arenaAt - 1] || G.Games.random(others().length + 1, lastArena);
+    if (!a) return null;
+    lastArena = a.id;
+    const lv = 'g:' + kind + ':' + a.id;
+    return { lv, info: about(lv) };
+  }
   G.Game.register('race', {
-    enter() { this.ask(); },
-    ask() {
+    enter(arg) {
+      this.back = arg.back || 'pause'; this.multiBack = arg.multiBack;
       const at = here();
-      if (at) this.at = at;
+      this.rows = at ? [{ label: 'Race this level', line: at.info.tower ? 'a new tower, one life each: the highest wins' : 'the first one through wins: ' + at.info.name, offer: () => at }] : [];
+      if (at && at.info.tower) this.rows[0].label = 'Race up a tower';
+      if (G.Games && G.Games.arenas().length) for (const k in G.Games.KINDS) this.rows.push({ kind: k, label: G.Games.KINDS[k].name, line: G.Games.KINDS[k].line, offer: () => gameOffer(k) });
+      this.sel = 0; this.row = null; msg = '';
+      if (arg.again) this.ask(this.rows.find(q => q.kind === arg.again));
+    },
+    // row: what to invite to (kept: Enter sends it again)
+    ask(row) {
+      const at = row && row.offer();
+      this.row = row || null;
       msg = at ? invite(at) : "that doesn't work right now";
     },
     leave() { callOff(); },     // (at the start there is nothing left to call off)
+    out() {
+      callOff();
+      if (this.back === 'games') G.Games.goBack();
+      else if (this.back === 'multi') G.Game.setScene('multi', { back: this.multiBack });
+      else G.Game.setScene(S().live && S().room ? 'pause' : 'title');
+    },
     update() {
-      const inp = G.Input.state;
-      if (inp.hit.back) { callOff(); G.Game.setScene(S().live && S().room ? 'pause' : 'title'); return; }
-      if (!inp.hit.confirm) return;
-      if (own) own.now = true; else this.ask();
+      const inp = G.Input.state, n = this.rows.length;
+      if (inp.hit.back) { this.out(); return; }
+      if (own) { if (inp.hit.confirm) own.now = true; return; }
+      if (this.row) { if (inp.hit.confirm) this.ask(this.row); return; }
+      if (!n) return;
+      if (inp.rep.mUp) this.sel = (this.sel + n - 1) % n;
+      if (inp.rep.mDown) this.sel = (this.sel + 1) % n;
+      const arenas = this.rows[this.sel].kind ? G.Games.arenas().length + 1 : 0;
+      if (arenas && (inp.rep.mLeft || inp.rep.mRight)) arenaAt = (arenaAt + (inp.rep.mRight ? 1 : arenas - 1)) % arenas;
+      else if (inp.hit.confirm) { this.ask(this.rows[this.sel]); if (!own) this.row = null; }
+    },
+    drawMenu(r) {
+      const n = others().length;
+      r.titleCenter(2, 'INVITE TO A GAME');
+      r.textCenter(3, n ? n + (n > 1 ? ' others are' : ' other is') + ' here' : 'nobody else is here', K.textDim);
+      this.rows.forEach((q, i) => {
+        const on = i === this.sel, y = 5 + i * 3;
+        r.text(3, y, on ? '>' : ' ', K.accent);
+        r.text(5, y, q.label, on ? K.accent : K.text);
+        r.text(5, y + 1, q.line.slice(0, 50), K.textDim);
+      });
+      const q = this.rows[this.sel];
+      if (q && q.kind) {
+        const a = G.Games.arenas()[arenaAt - 1];
+        r.textCenter(18, 'arena  < ' + (a ? a.name.slice(0, 30) : 'random') + ' >', K.accent);
+        r.textCenter(19, { tag: 'the least time as "it" wins', crown: 'the most time with the crown wins', infection: '2 players take turns, more play all at once' }[q.kind], K.textDim);
+      }
+      if (msg || !q) r.textCenter(20, msg || "that doesn't work right now", K.warn);
+      r.textCenter(21, 'Enter invite' + (q && q.kind ? '   left/right arena' : '') + '   Esc back', K.accent);
     },
     draw() {
       const r = R();
-      r.titleCenter(5, 'RACE INVITATION');
+      if (!own && !this.row) { this.drawMenu(r); return; }
+      r.titleCenter(5, own && own.info.game ? 'GAME INVITATION' : this.row && this.row.kind ? 'GAME INVITATION' : 'RACE INVITATION');
       if (!own) {
         r.textCenter(11, msg, K.warn);
         r.textCenter(21, 'Enter invite again   Esc back', K.accent);
         return;
       }
       r.textCenter(7, own.info.name.slice(0, 48), K.text);
-      r.textCenter(8, own.info.tower ? 'one life each, the highest wins' : 'first one through the level wins', K.textDim);
+      r.textCenter(8, own.info.game ? G.Games.KINDS[own.info.game].line : own.info.tower ? 'one life each, the highest wins' : 'first one through the level wins', K.textDim);
       others().sort((a, b) => own.yes.has(b.id) - own.yes.has(a.id)).slice(0, 9).forEach((p, i) => {
         const yes = own.yes.has(p.id), no = own.no.has(p.id);
         r.text(16, 10 + i, p.name.slice(0, 12), p.color);

@@ -77,6 +77,8 @@ G.cleanSettings = function (raw, base) {
   if ([0, 1, 2].includes(r.airDashes)) out.airDashes = r.airDashes;
   if (G.FONTS.includes(r.font)) out.font = r.font;
   if (typeof r.ghost === 'string' && Object.prototype.hasOwnProperty.call(G.GHOSTS, r.ghost)) out.ghost = r.ghost;
+  if (typeof r.roomTimes === 'string' && Object.prototype.hasOwnProperty.call(G.ROOM_TIMES, r.roomTimes)) out.roomTimes = r.roomTimes;
+  else if (r.ghost === 'off') out.roomTimes = 'off';   // (settings from before 2.0, when no ghost also meant no times)
   if (typeof r.counterAt === 'string' && Object.prototype.hasOwnProperty.call(G.COUNTER_SPOTS, r.counterAt)) out.counterAt = r.counterAt;
   for (const k of ['color', 'dashColor']) out[k] = G.hexColor(r[k]) || base[k];
   // cosmetics: ids (whether it's known and unlocked is checked where it's used: G.Cosmetics.equipped)
@@ -207,6 +209,44 @@ G.SaveFile = (function () {
   return { NAME, build, apply, describe, addRecords, resetRecords: () => { for (const r of records.values()) r.reset(); }, text: () => JSON.stringify(build(), null, 2) };
 })();
 
+// Text packed into an address: 'r.' + deflated base64 (- and _ instead of + and /), or 'j.' + plain base64
+// in a browser that can't deflate. Used by G.Move and by links to levels (js/share.js).
+G.Pack = (function () {
+  async function pack(text) {
+    let bytes = new TextEncoder().encode(text), kind = 'j';
+    try {
+      const small = new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+      bytes = new Uint8Array(await new Response(small).arrayBuffer()); kind = 'r';
+    } catch (e) { /* an old browser */ }
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    return kind + '.' + btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  // max: more bytes than this is an error (a small text can unpack to a huge one)
+  async function unpack(s, max) {
+    const m = /^([rj])\.([A-Za-z0-9_-]+)$/.exec(s);
+    if (!m) throw new Error('not packed text');
+    const b64 = m[2].replace(/-/g, '+').replace(/_/g, '/');
+    const bin = atob(b64 + '='.repeat((4 - b64.length % 4) % 4));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    if (m[1] === 'j') {
+      if (bytes.length > max) throw new Error('too big');
+      return new TextDecoder().decode(bytes);
+    }
+    const from = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader(), parts = [];
+    for (let n = 0; ;) {
+      const { done, value } = await from.read();
+      if (done) break;
+      n += value.length;
+      if (n > max) { from.cancel().catch(() => {}); throw new Error('too big'); }
+      parts.push(value);
+    }
+    return new Response(new Blob(parts)).text();
+  }
+  return { pack, unpack };
+})();
+
 // ---------- saves brought from the old address (version 1.8) ----------
 // The game moved from mladiburneraccount.github.io/textscape/ to textscape-game.github.io. Saves
 // belong to one address, so a small page left at the old one reads them there and forwards here
@@ -230,16 +270,7 @@ G.Move = (function () {
   }
   const seenList = () => { const l = G.Store.get('moveSeen', []); return Array.isArray(l) ? l : []; };
   async function decode(s) {
-    const m = /^([rj])\.([A-Za-z0-9_-]+)$/.exec(s);
-    if (!m) throw new Error('not saves');
-    const b64 = m[2].replace(/-/g, '+').replace(/_/g, '/');
-    const bin = atob(b64 + '='.repeat((4 - b64.length % 4) % 4));
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    const text = m[1] === 'r'
-      ? await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text()
-      : new TextDecoder().decode(bytes);
-    const d = JSON.parse(text);
+    const d = JSON.parse(await G.Pack.unpack(s, 50000000));
     if (!d || d.game !== 'textscape' || d.kind !== 'move' || !d.store || typeof d.store !== 'object') throw new Error('not saves');
     return d;
   }
@@ -296,7 +327,7 @@ G.Progress = (function () {
   // Progress from a saves file, joined with what's here: the better best time, every collectible
   // either one has, cleared if either is. Returns true if it was usable.
   function merge(k, p) {
-    if (typeof k !== 'string' || !/^[bcux]:/.test(k) || k.length > 80 || !p || typeof p !== 'object') return false;
+    if (typeof k !== 'string' || !/^[bcuxs]:/.test(k) || k.length > 80 || !p || typeof p !== 'object') return false;
     const best = typeof p.best === 'number' && isFinite(p.best) && p.best > 0 ? p.best : null;
     const ids = Array.isArray(p.collected) ? p.collected.filter(x => typeof x === 'string' && /^\d{1,3}:\d{1,4}:\d{1,4}$/.test(x)).slice(0, 1000) : [];
     const opened = p.opened === true && !!G.SECRET_LEVEL && k === G.Levels.key(G.SECRET_LEVEL);   // (The Gauntlet, found)
@@ -324,10 +355,20 @@ G.Progress = (function () {
   return { get, update, reset, merge, all };
 })();
 
-// Custom levels made in the editor: [{ id, name, rooms: [{ name, map: [..], bottomExit }] }]
+// Custom levels made in the editor: [{ id, name, rooms: [{ name, map: [..], bottomExit, nums }] }]
 G.Custom = (function () {
   let cache = null;
-  function list() { if (!cache) cache = G.Store.get('custom', []) || []; return cache; }
+  function list() {
+    if (cache) return cache;
+    cache = G.Store.get('custom', []) || [];
+    // (portals and bridges from before 2.0 was finished)
+    let old = false;
+    for (const l of Array.isArray(cache) ? cache : []) {
+      try { for (const r of l.rooms) old = G.Level.modern(r) || old; } catch (e) { /* a broken level: left as it is */ }
+    }
+    if (old) persist();
+    return cache;
+  }
   function persist() { G.Store.set('custom', list()); }
   function get(id) { return list().find(l => l.id === id) || null; }
   function put(level) {
@@ -340,7 +381,7 @@ G.Custom = (function () {
   function newId() { return 'c' + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36); }
   // a copy of a built-in room: its sealed door is a wall, and there's no secret way out
   function plain(r) {
-    delete r.secret;
+    delete r.secret; delete r.chase; delete r.boss;
     if (Array.isArray(r.map)) r.map = r.map.map(row => String(row).replace(/D/g, '#'));
     return r;
   }

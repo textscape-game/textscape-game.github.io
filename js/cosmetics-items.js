@@ -93,6 +93,20 @@ G.COSMETICS = (function () {
     }, o));
   }
 
+  const PEN = '#ff6f7d';   // the red pen's ink (lighter than the spikes' red)
+  // The word a dash writes: which one, and how many letters are out. One for each player, told apart by
+  // their colors (an effect isn't told whose it is; two alike only share a word).
+  const SOUNDS = ['zoom', 'whee', 'zing', 'whir'];   // (a dash has time for 4 letters)
+  let words = {};
+  function said(col) {
+    const k = col.primary + col.secondary;
+    if (!words[k]) {
+      if (Object.keys(words).length > 60) words = {};
+      words[k] = { word: SOUNDS[0], n: 0, turn: 0 };
+    }
+    return words[k];
+  }
+
   // ---------- looks that move (js/sway.js; their parts are made once and moved each frame) ----------
   // Speeds: running is 90 units a second, falling 160, a dash 240.
   const { lag, chain } = G.Sway;
@@ -202,6 +216,46 @@ G.COSMETICS = (function () {
       q.r = b.f * m.turn * 180 / Math.PI;
       put(q);
     });
+  }
+
+  // a text cursor that follows you (it chased you once). It blinks while you stand and is solid while
+  // you go, as in a text field
+  const cursorParts = [{ ch: '|', x: 0, y: 0, s: 0.95 }, { ch: '-', x: 0, y: 0, s: 0.72 }, { ch: '-', x: 0, y: 0, s: 0.72 }];
+  const CURSOR = { k: 190, c: 15, gain: 0.03, side: 2.6, up: 1.6, down: 0.4 };
+  function cursor(put, t, b) {
+    const g = lag(b, 'cursor', CURSOR), m = b.m;
+    m.still = Math.hypot(b.vx, b.vy) > 12 ? 0 : (m.still || 0) + b.dt;
+    if (m.still > 0.5 && (m.still - 0.5) % 1.1 < 0.5) return;
+    const x = -b.side * 6.6 + g.x, y = -3.9 + g.y, lean = g.x * 0.08;
+    cursorParts.forEach((q, i) => {
+      const up = i ? (i === 1 ? 3.7 : -3.1) : 0;   // the bar, its ends
+      q.x = x + lean * up; q.y = y - up; q.k = lean;
+      put(q);
+    });
+  }
+  // a cape of static: hangs down your back, streams out behind you when you run or dash, lifts when
+  // you fall. Its letters change a few at a time, never all at once
+  const CAPE = { k: 130, c: 17, gain: 0.024, side: 2.6, up: 1.9, down: 0.2 };
+  const NOISE = [['#', '%', '#', '&'], ['%', '#', '=', '%'], ['=', '%', '+', '='], [':', '-', '.', ':']];   // thick at the shoulders, torn at the end
+  const thread = { ch: '#', x: 0, y: 0, s: 0.58, color: null };
+  function cape(put, t, b) {
+    const g = lag(b, 'cape', CAPE), s = b.side;
+    let dx = g.x - s * 0.3, dy = 1 + g.y;            // which way it hangs...
+    if (dx * s > -0.25) dx = -s * 0.25;              // ...never over your face
+    const l = Math.hypot(dx, dy) || 1, wind = Math.min(1, (Math.abs(g.x) + Math.abs(g.y)) / 2);
+    dx /= l; dy /= l;
+    const gap = 2.7 + Math.abs(dy) * 0.9;            // (letters are taller than wide)
+    for (let i = 0; i < 4; i++) {
+      const wave = Math.sin(t * 7 - i * 1.1) * 0.35 * i * wind;
+      for (let j = 0; j < 2; j++) {
+        const far = i * gap, wide = j * (2.4 + Math.abs(dx) * 1.2) + wave;
+        const n = i * 2 + j, h = G.hash2(n, Math.floor(t * 1.8 + n * 0.37));
+        thread.ch = NOISE[i][(h * 4) | 0];
+        thread.color = h * 7 % 1 < 0.22 ? '#e6ecf5' : null;
+        thread.x = -s * (3.4 + dy * wide) + dx * far; thread.y = Math.min(-1.2, -6.4 + (dy * far - s * dx * wide) * FLAT);
+        put(thread);
+      }
+    }
   }
 
   // ---------- the golden wings (gold on every level) ----------
@@ -327,6 +381,11 @@ G.COSMETICS = (function () {
       parts: [{ ch: '(', x: -2.3, y: -2.2, s: 0.4, r: 80 }, { ch: '(', x: 2.3, y: -2.2, s: 0.4, r: 100 }] },
     { id: 'moon', slot: 'look', name: 'Moon', desc: 'You went so high that it followed you.', unlock: 'climb150', top: 0, draw: moon },
     { id: 'goldwings', slot: 'look', name: 'Golden Wings', desc: 'Twenty golds, hammered into feathers.', unlock: 'goldall', top: 1, behind: true, draw: wings },
+    { id: 'cursor', slot: 'look', name: 'Cursor', desc: 'It still follows you. It is tame now.', unlock: 'bossback', top: 0, draw: cursor },
+    { id: 'cape', slot: 'look', name: 'Static Cape', desc: 'Cut from Null itself. Tickles a bit.', unlock: 'bossnull', top: 0, behind: true, draw: cape },
+    { id: 'hotfix', slot: 'look', name: 'Hotfix', desc: 'Good enough for now.', unlock: null, price: 3, mirror: true,
+      // a plaster, stuck on at an angle
+      parts: [[-1.5, '#e3a578'], [1.5, '#e3a578'], [0, '#fff0de']].flatMap(([d, color]) => ['=', '-'].map(ch => ({ ch, x: 1.4 + d * 0.86, y: -6 - d * 0.5 * FLAT, s: 0.56, r: -30, color }))) },
 
     // ---------- death effects ----------
     { id: 'classic', slot: 'death', name: 'Classic', desc: 'A burst of @s.', unlock: null,
@@ -543,6 +602,17 @@ G.COSMETICS = (function () {
         }
         for (let i = 0; i < 6; i++) fx.add(mini(0.8, after({ x: x + (i - 2.5) * 5, y: y + 5, vx: (i - 2.5) * 5, color: col.primary }, 0.45, 0.5, ['_', '_', '.'])));   // the puddle
       } },
+    { id: 'balloons', slot: 'death', name: 'Balloons', desc: 'The party goes on without you.', unlock: 'games10',
+      burst(fx, x, y, col) {
+        const colors = ['#ff7fb5', '#ffd84d', col.look, '#c39bff', '#8fe388'];
+        for (let i = 0; i < 5; i++) {   // each with its string under it; some burst early
+          const way = i - 2, o = { vx: way * 34 + rnd(-6, 6), vy: -rnd(26, 40) - (2 - Math.abs(way)) * 14, g: -50, drag: 1.6, life: 0.95 - Math.abs(way) * 0.08, fade: false };
+          const at = { x: x + way * 2.5, y: y - 2 };
+          fx.add(Object.assign({ chars: ['o', 'O', 'O', 'O', 'O', 'O', 'O', 'O', 'O', '*', '.'], color: colors[i], sx: 1.25, sy: 1.25 }, o, at));
+          for (let j = 0; j < 2; j++) fx.add(mini(0.6, Object.assign({ chars: j ? ['(', ')', '(', ')', '.'] : [')', '(', ')', '(', '.'], color: '#aab3c5' }, o, { x: at.x, y: at.y + 6.4 + j * 4.2 })));
+        }
+        ring(fx, x, y, 8, 70, { drag: 5, life: 0.35, chars: ['+', '.'], color: WHITE });
+      } },
 
     // ---------- dash trails ----------
     // (echo has no function: the engine's own fading copies of your @ are what you get without one)
@@ -708,6 +778,18 @@ G.COSMETICS = (function () {
             chars: [['|', '|', '|', ':'], ['|', '|', ':', '.'], [':', ':', "'", '.']][k], color: hues[k] });
         }
       } },
+    { id: 'soundfx', slot: 'trail', name: 'Sound Effect', desc: 'Every dash writes its own sound.', unlock: 'blocks',
+      trail(fx, p, col) {
+        const s = said(col), back = p.dx < 0 || (!p.dx && p.dy < 0);   // (it can be read whichever way you dash)
+        const n = s.n++, ch = s.word[back ? 3 - n : n];
+        if (ch) fx.add({ x: p.x - (p.dx || 0) * 3, y: p.y - (p.dy || 0) * 3, vy: -5, life: 0.6, chars: [ch, ch, ch, ch, ch, '.'], color: n % 2 ? WHITE : col.look, sx: 1.15, sy: 1.15 });
+      },
+      burst(fx, x, y, dx, dy, col) {
+        const s = said(col);
+        s.n = 0; s.word = SOUNDS[s.turn++ % SOUNDS.length];
+        const [ux, uy] = heading(dx, dy);
+        for (let k = -1; k <= 1; k++) fx.add(mini(0.7, { x: x - ux * 4, y: y - uy * 4, vx: -ux * 60 - uy * k * 45, vy: -uy * 60 + ux * k * 45 * FLAT, drag: 5, life: 0.3, chars: [stroke(dx, dy), '.'], color: col.look }));
+      } },
 
     // ---------- respawn effects ----------
     // (plain has no function: you just appear)
@@ -831,6 +913,19 @@ G.COSMETICS = (function () {
         }
         fx.add(after({ x: x - 13, y, vx: 0, color: WHITE, fade: false }, 0.42, 0.14, ['[', '['])); fx.add(after({ x: x + 13, y, color: WHITE, fade: false }, 0.42, 0.14, [']', ']']));
       } },
+    { id: 'corrected', slot: 'spawn', name: 'Corrected', desc: 'One mistake fewer.', unlock: 'bosspen',
+      spawn(fx, x, y) {
+        const all = 24, at = (o, wait) => {   // there from `wait` (0..1) on, then all go together
+          const chars = Array.from({ length: all }, (_, i) => (i < wait * all ? ' ' : i < all - 2 ? o.ch : '.'));
+          fx.add(Object.assign(o, { chars, ch: ' ', life: 0.6, fade: false, color: PEN }));
+        };
+        for (let i = 0; i < 13; i++) {   // a red pen draws a circle around you, not quite closed, as one does by hand
+          const u = i / 12, a = -2 + u * TAU * 0.96, r = 16 + u * 1.5, dx = -Math.sin(a), dy = Math.cos(a);
+          const ch = Math.abs(dy) > Math.abs(dx) * 2 ? '|' : Math.abs(dx) > Math.abs(dy) * 1.6 ? '-' : dx * dy < 0 ? '/' : '\\';
+          at({ x: x + Math.cos(a) * r, y: y + Math.sin(a) * r * FLAT, ch }, u * 0.45);
+        }
+        at({ x: x + 20, y: y - 6, ch: '\\' }, 0.52); at({ x: x + 25, y: y - 8, ch: '/', sx: 1.1, sy: 1.1 }, 0.58); at({ x: x + 30, y: y - 15, ch: '/', sx: 1.1, sy: 1.1 }, 0.62);   // a tick
+      } },
 
     // ---------- jump and landing dust ----------
     // (puff has no function: the engine's own dust is what you get without one)
@@ -908,6 +1003,13 @@ G.COSMETICS = (function () {
             ring2 * 0.05, 0.4, [way > 0 ? ')' : '(', way > 0 ? ')' : '(', '-', '.'])));
         }
       } },
-
+    { id: 'bugs', slot: 'dust', name: 'Bugs', desc: 'Known issues. They run when you land.', unlock: 'bugs5',
+      puff(fx, x, y, n, dirX) {
+        for (let i = 0; i < n; i++) {   // little ones that scurry off along the floor, legs going
+          const way = i % 2 ? 1 : -1, fast = 28 + (i >> 1) * 17 + rnd(0, 12);   // (each pair at its own speed: they don't pile up)
+          mote(fx, x, y, 0, { x: x + way * rnd(1, 4), y: y - 3.4, vx: way * fast + (dirX || 0) * 45, vy: 0, g: 0, drag: 0.6, life: rnd(0.45, 0.7),
+            chars: i % 2 ? ['m', 'n', 'm', 'n', 'm', 'n', '.'] : ['n', 'm', 'n', 'm', 'n', 'm', '.'], color: ['#a5d65f', '#e0b050', '#7fbf6a'][i % 3], sx: 0.72, sy: 0.72 });
+        }
+      } },
   ];
 })();

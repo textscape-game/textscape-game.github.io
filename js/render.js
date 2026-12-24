@@ -259,7 +259,7 @@ G.Render = (function () {
     const EX = K.exit;
     const free = (wx, wy) => {
       const t = G.Level.tile(room, Math.floor(wx / C), Math.floor(wy / C));
-      return !'#%D=AB'.includes(t);
+      return !'#%D=ABcC_'.includes(t);
     };
     const hid = room.def && room.def.secret;                       // a hidden way out gets no arrows
     for (const e of room.exits || []) {
@@ -368,6 +368,7 @@ G.Render = (function () {
   //   that is you (both for js/sway.js),
   //   flip: upside down, ink: everything in this color, under(a), over(a): draw more in the room
   //   (with cell, label...), behind the players and in front of everything }
+  const OWN = { u: 1, '{': 1, '}': 1, c: 1, C: 1 };   // wind, cursor blocks: drawn by their objects
   const SIGN_SIZE = 0.85;   // a letter's size in a room's signs (lv.py checks their fit with it)
   function drawWorld(o) {
     const room = o.room;
@@ -383,7 +384,7 @@ G.Render = (function () {
       const row = room.grid[cy];
       for (let cx = x0; cx <= x1; cx++) {
         const t = row[cx];
-        if (t === ' ' || t === '%' || t === 'A' || t === 'B') continue;   // (objects draw these)
+        if (t === ' ' || t === '%' || t === 'A' || t === 'B' || OWN[t]) continue;   // (objects draw these)
         const look = tileLook(room.grid, room.w, room.h, cx, cy, t);
         if (look) cell(cx * C, cy * C, look[0], look[1], ink && look[1] === K.wallInner ? 0.3 : 1);
       }
@@ -430,9 +431,17 @@ G.Render = (function () {
   // Below this zoom letters can't be read: the map is drawn as colored blocks instead.
   const BLOCK_MAP_BELOW = 0.5;
   let mapCache = { grid: null, ver: -1, canvas: null, theme: null };
+  // the color of wind of force f (0: the normal one): the weaker the dimmer, the stronger the whiter
+  function windColor(f) {
+    const n = G.CFG.OBJ.WIND_FORCE; f = f || n;
+    return f <= n ? G.mixColor(K.bg, K.wind, 0.4 + 0.6 * f / n) : G.mixColor(K.wind, '#ffffff', (f - n) / (9 - n));
+  }
+  const isWind = (t) => t === 'u' || t === '{' || t === '}';
+  // the color of a tile in the editor; n: its number (the portal's link, the wind's force)
+  const editorColor = (t, n) => (t === 'O' ? G.portalColor(n) : isWind(t) ? windColor(n) : G.TILES[t].color);
   // the whole room at one pixel per cell, in its tiles' colors (redrawn only when ver changes, or
   // the theme: the spawn and the crystals have the player's colors)
-  function blockMap(grid, ver) {
+  function blockMap(grid, ver, nums) {
     const theme = G.theme();
     if (mapCache.grid === grid && mapCache.ver === ver && mapCache.theme === theme) return mapCache.canvas;
     const h = grid.length, w = h ? grid[0].length : 0;
@@ -447,7 +456,7 @@ G.Render = (function () {
         const t = grid[y][x];
         let col = K.bg;
         if (t === '#') col = tileLook(grid, w, h, x, y, t)[0] === '#' ? K.wall : K.wallInner;
-        else if (t !== ' ' && G.TILES[t]) col = G.TILES[t].color;
+        else if (t !== ' ' && G.TILES[t]) col = editorColor(t, nums[y][x]);
         const [r, gg, b] = toRgb(col), i = (y * w + x) * 4;
         d[i] = r; d[i + 1] = gg; d[i + 2] = b; d[i + 3] = 255;
       }
@@ -456,7 +465,8 @@ G.Render = (function () {
     mapCache = { grid, ver, canvas: c, theme };
     return c;
   }
-  function drawEditorGrid(grid, camX, camY, zoom, ver) {
+  // nums: the numbers of the cells, as big as grid (0: none)
+  function drawEditorGrid(grid, camX, camY, zoom, ver, nums) {
     const h = grid.length, w = h ? grid[0].length : 0;
     const z = zoom || 1, zw = cw * z, zh = ch * z;
     clipView();
@@ -468,7 +478,7 @@ G.Render = (function () {
     ctx.fillRect(Math.round(ox), Math.round(oy), Math.round(w * zw), Math.round(h * zh));
     if (z < BLOCK_MAP_BELOW) {
       ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(blockMap(grid, ver), Math.round(ox), Math.round(oy), Math.round(w * zw), Math.round(h * zh));
+      ctx.drawImage(blockMap(grid, ver, nums), Math.round(ox), Math.round(oy), Math.round(w * zw), Math.round(h * zh));
       ctx.imageSmoothingEnabled = true;
     } else {
       const x0 = Math.max(0, Math.floor(camX)), x1 = Math.min(w - 1, Math.floor(camX + COLS / z));
@@ -479,6 +489,14 @@ G.Render = (function () {
           const t = grid[cy][cx];
           const look = t === ' ' ? ['.', K.editorDot] : tileLook(grid, w, h, cx, cy, t);
           if (!look) continue;
+          if (isWind(t)) {   // on a light ground, lighter with the force: an area of wind is seen as one
+            const f = nums[cy][cx] || G.CFG.OBJ.WIND_FORCE, px = Math.round(ox + cx * zw), py = Math.round(oy + cy * zh);
+            ctx.globalAlpha = 0.03 * f;
+            ctx.fillStyle = K.wind;
+            ctx.fillRect(px, py, Math.round(ox + (cx + 1) * zw) - px, Math.round(oy + (cy + 1) * zh) - py);
+            ctx.globalAlpha = 1;
+          }
+          if (t === 'O' || isWind(t)) look[1] = editorColor(t, nums[cy][cx]);
           const n = nudges[look[0]];
           glyphAt(look[0], look[1], ox + cx * zw + (n ? n[0] * zw : 0), oy + cy * zh + (n ? n[1] * zh : 0), z);
         }
@@ -530,7 +548,7 @@ G.Render = (function () {
 
   return {
     init, resize, clear, glyphPx, glyphAt, text, textCenter, textRight, titleCenter, caption, fillCells, box, label, lookPx, drawLook,
-    setView, cell, drawWorld, drawEditorGrid, editorCellPx, BLOCK_MAP_BELOW, clipView, drawDark, drawWipe, debugRect,
+    setView, cell, drawWorld, drawEditorGrid, editorCellPx, BLOCK_MAP_BELOW, windColor, clipView, drawDark, drawWipe, debugRect,
     eventCell, eventPos, tileLook,
     get canvas() { return canvas; }, get ctx() { return ctx; },
     get cw() { return cw; }, get ch() { return ch; },

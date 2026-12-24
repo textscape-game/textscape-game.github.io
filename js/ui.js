@@ -299,7 +299,7 @@
   // ---------- title ----------
   // The logo, the menu on the left, a little room that plays itself on the right, and your progress
   // below.
-  const MENU_ROWS = [6, 7, 8, 9, 11, 12, 13, 15, 16];   // the menu items' rows, in groups
+  const MENU_ROWS = [6, 7, 8, 9, 10, 12, 13, 14, 16, 17];   // the menu items' rows, in groups
   const BAR = { col: 2, w: 19 };                     // behind the chosen one
   const FRAME = { col: 22, row: 5, w: 32, h: 13 };   // the scene is inside its border: 30 x 11 cells
   // the scene: its room, and the keys that play it (js/demo.js)
@@ -364,6 +364,7 @@
         { label: 'Play', action: () => G.Game.setScene('select', { mode: 'play' }) },
         { label: 'Daily challenge', action: () => G.Game.setScene('daily') },
         { label: 'Endless climb', action: () => G.Game.setScene('climb') },
+        { label: 'Patch run', action: () => G.Game.setScene('patch') },
         { label: 'Multiplayer', action: () => G.Game.setScene('multi', { back: 'title' }) },
         { label: 'Level editor', action: () => G.Game.setScene('select', { mode: 'edit' }) },
         { label: 'Cosmetics', action: () => G.Game.setScene('cosmetics', { back: 'title' }) },
@@ -379,7 +380,8 @@
     },
     update() {
       if (G.Move.ready) { G.Game.setScene('move'); return; }   // saves from the old address: ask first
-      if (!G.News.checked && !G.Move.busy) {   // (once per page load)
+      if (G.Share.ready) { G.Game.setScene('shared'); return; }   // a link to a level (js/share.js)
+      if (!G.News.checked && !G.Move.busy && !G.Share.busy) {   // (once per page load)
         G.News.checked = true;
         if (G.News.unseen()) { G.Game.setScene('news', { back: 'title' }); return; }
       }
@@ -489,6 +491,18 @@
         return out;
       } });
     }
+    // chases, bosses and the like (js/levels/chase.js), under a heading for each `group`
+    if ((G.CHASE_LEVELS || []).length) pages.push({ name: 'Extras', items: () => {
+      const out = [];
+      let group = null;
+      for (const lv of G.CHASE_LEVELS) {
+        const key = L.chaseKey(lv), g = lv.group || 'chase';
+        if (g !== group) { if (group) out.push({ header: true, label: '' }); out.push({ header: true, label: g }); group = g; }
+        out.push(L.allowed(lv) ? { label: lv.name, key, info: () => levelInfo(key, lv), action: () => start(lv, key) }
+          : { label: lv.name, key, dim: true, info: () => 'locked', action: () => select.flash('Beat ' + L.extraAfter(lv).name + ' without assists first.') });
+      }
+      return out;
+    } });
     pages.push({ name: 'Community', items: () => {
       const list = G.COMMUNITY_LEVELS || [];
       if (!list.length) return [{ header: true, label: 'No community levels yet.' }];
@@ -651,6 +665,8 @@
           toggle('Screen shake', 'screenShake'),
           { label: 'Ghost', note: 'Your best run of the level plays along.', value: () => G.GHOSTS[S().ghost],
             change: (d) => { const g = Object.keys(G.GHOSTS); S().ghost = g[(g.indexOf(S().ghost) + d + g.length) % g.length]; save(); } },
+          { label: 'Room times', note: 'In each new room: how far ahead or behind you are.', value: () => G.ROOM_TIMES[S().roomTimes],
+            change: (d) => { const g = Object.keys(G.ROOM_TIMES); S().roomTimes = g[(g.indexOf(S().roomTimes) + d + g.length) % g.length]; save(); } },
           toggle('Dash/grab counter', 'counter', 'How many dashes and grab jumps you have left.'),
           { label: 'Counter position', note: 'Above you: for a moment after a dash or grab jump.', dim: () => !S().counter,
             value: () => G.COUNTER_SPOTS[S().counterAt],
@@ -743,8 +759,18 @@
           if (mode && mode.leave) mode.leave(st); else G.Game.setScene('select', { mode: 'play', at: st.key });
         } },
       ];
-      if (mode) items.splice(items.findIndex(i => i.edit), 1);
-      if (G.Party && G.Party.canInvite()) items.splice(2, 0, { label: 'Invite to a race', action: () => G.Game.setScene('race') });
+      if (mode && (mode.noRetry || (mode.busy && mode.busy(st)))) items.splice(1, 1);   // (busy: the patch run's cards)
+      if (mode || /^s:/.test(st.key)) items.splice(items.findIndex(i => i.edit), 1);   // (a copy of a chase would have no static)
+      if (!mode) {
+        // (it ends the run: asked first once you are past the room you started in)
+        const it = { label: 'Practice this room', action: () => {
+          if (st.roomIndex !== st.spawnRoom && !it.sure) { it.sure = true; it.label = 'Ends this run: sure?'; return; }
+          const key = st.key;
+          G.Splits.practice({ level: st.level, key, room: st.roomIndex, leave: () => G.Game.setScene('select', { mode: 'play', at: key }) });
+        } };
+        items.splice(2, 0, it);
+      }
+      if (G.Party && G.Party.canInvite()) items.splice(2, 0, { label: 'Invite to a game', action: () => G.Game.setScene('race', { back: 'pause' }) });
       this.menu = new Menu(items);
     },
     update() {
@@ -1035,13 +1061,52 @@
     } else if (stars) lines.push('+' + stars + ' * to spend in Cosmetics.');
     return lines;
   }
+  // Left/right: the time of every room (res.rooms, js/splits.js); Enter there practices the chosen one.
+  const SHOWN = 12;   // rooms on the list at once
   const stats = {
-    enter(res) { this.res = res; this.t = 0; this.earned = earnedLines(res); },
+    // at: the room to choose on the list (back from practicing it)
+    enter(arg) {
+      this.res = arg.back || arg; this.t = 0;
+      this.list = arg.at != null; this.sel = arg.at || 0;
+      if (!arg.back) this.earned = earnedLines(arg);
+    },
     update() {
+      const inp = I(), r = this.res, n = (r.rooms || []).length;
       this.t += CFG.DT;
-      if (this.t > 0.4 && (I().hit.confirm || I().hit.back)) G.Game.setScene('select', { mode: 'play', at: this.res.key, next: true });
+      if (n && (inp.rep.mLeft || inp.rep.mRight)) { this.list = !this.list; return; }
+      if (this.list) {
+        if (inp.rep.mUp) this.sel = (this.sel + n - 1) % n;
+        if (inp.rep.mDown) this.sel = (this.sel + 1) % n;
+        if (inp.hit.back) this.list = false;
+        else if (this.t > 0.4 && inp.hit.confirm) this.practice(this.sel);
+      } else if (this.t > 0.4 && (inp.hit.confirm || inp.hit.back)) G.Game.setScene('select', { mode: 'play', at: r.key, next: true });
+    },
+    practice(at) {
+      const r = this.res;
+      G.Splits.practice({ level: r.level, key: r.key, room: r.rooms[at].room, leave: () => G.Game.setScene('stats', { back: r, at }) });
+    },
+    drawList() {
+      const list = this.res.rooms, h = Math.min(SHOWN, list.length), top = G.clamp(this.sel - Math.floor(SHOWN / 2), 0, list.length - h);
+      const lost = (q) => (q.gold == null ? 0 : q.time - q.gold), most = Math.max(...list.map(lost));
+      const golds = list.some(q => q.gold != null), bests = list.some(q => q.best != null);
+      R().box(2, 3, COLS - 4, h + 8);
+      R().textCenter(4, 'ROOM TIMES', K.good);
+      R().textCenter(5, this.res.name, K.text);
+      const head = [[32, 'time'], golds && [42, 'gold'], bests && [52, this.res.newBest ? 'old best' : 'best run']].filter(Boolean);
+      for (const [x, s] of head) R().textRight(x, 7, s, K.textDim);
+      for (let i = 0; i < h; i++) {
+        const q = list[top + i], y = 8 + i, on = top + i === this.sel;
+        if (on) R().text(4, y, '>', K.accent);
+        R().text(6, y, (String(q.room + 1).padStart(2) + ' ' + q.name).slice(0, 17), on ? K.accent : K.text);
+        // under gold in gold; the room that costs the most time in red (the warning color looks like gold)
+        R().textRight(32, y, G.fmtTime(q.time), q.gold != null && q.time < q.gold ? K.gold : golds && most > 0 && lost(q) === most ? K.spike : K.text);
+        if (golds) R().textRight(42, y, G.fmtTime(q.gold), K.textDim);
+        if (bests) R().textRight(52, y, G.fmtTime(q.best), K.textDim);
+      }
+      R().textCenter(9 + h, 'Enter practice this room   < > back', K.textDim);
     },
     draw() {
+      if (this.list) { this.drawList(); return; }
       const r = this.res;
       const note = r.assisted ? 'assist used: nothing recorded' : r.midStart ? 'started mid-level: best time not recorded' : '';
       const y = note ? 17 : 16, end = this.earned.length ? y + this.earned.length : 17;   // (end: the last row's)
@@ -1061,7 +1126,7 @@
       if (r.opened) R().textCenter(15, 'Unlocked: ' + r.opened, K.good);
       if (note) R().textCenter(16, note, K.warn);
       this.earned.forEach((s, i) => R().textCenter(y + i, s, K.good));
-      R().textCenter(end, 'Enter continue', K.textDim);
+      R().textCenter(end, 'Enter continue' + (r.rooms ? '   < > room times' : ''), K.textDim);
     },
   };
 

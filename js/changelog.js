@@ -12,6 +12,25 @@
 // Letters like c with a caron show as plain c (the game draws ASCII only).
 G.CHANGELOG = [
   {
+    version: '2.0',
+    date: '2026-12-24',
+    title: '',
+    changes: [
+      'this update is experimental: a lot in it is new, so some things may still be unfair, break or change',
+      '3 boss fights: Backspace, Red Pen and Null, dash through the weak spot 3 times to win',
+      'if you die in a boss fight it starts over, unless you touch the checkpoint that appears after your second hit',
+      'a chase level, Signal Lost: outrun the static',
+      'the bosses, the chase and a level with the new blocks are on the new Extras page in the level select',
+      'party games for 2 to 16 players: tag, infection and crown, pick Invite to a game in multiplayer or the pause menu',
+      'patch run: random rooms that get harder, 3 lives and an upgrade after every room, or play the run of the day',
+      'new blocks, also in the editor: portals, wind and blocks that blink on and off',
+      'portals can be linked to each other in the editor, and wind has a force from 1 to 9',
+      'the editor is less crowded, and pressing S in it copies a link to your level that you can send to anyone',
+      'room times: see how far ahead or behind you are in every room, and practice a single room',
+      '12 new achievements and 7 new cosmetics',
+    ],
+  },
+  {
     version: '1.11.2',
     date: '2026-12-23',
     title: '',

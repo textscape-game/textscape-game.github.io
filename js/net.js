@@ -372,7 +372,7 @@ G.Net = (function () {
         break;
       }
       case 'st': onState(m); break;
-      case 'ev': if (!muted.has(m.id)) onEvent(m); break;
+      case 'ev': if (!muted.has(m.id) || m.k === 'game') onEvent(m); break;   // (a party game breaks without everyone's touches)
       case 'chat': {
         const p = players.get(m.id);
         if (p && !muted.has(m.id)) say(p.name + ': ' + cleanText(m.m, 100), p.color, 10);
@@ -561,12 +561,13 @@ G.Net = (function () {
 
   // ---------- what we send ----------
   // Levels are matched by content: the game's own by their id (b: main ones, x: mirrored, u: community
-  // ones), a daily challenge by its day (d:), a tower by its seed (t:),
-  // others by a hash of their maps,
+  // ones), a daily challenge by its day (d:), a tower by its seed (t:), a chase or a boss (s:), a room being practiced (p:),
+  // a party game's arena (g:), a patch run by its seed (q:),
+  // others by a hash of their maps (and the cells' numbers),
   // so two players with the same custom level see each other in it.
   function levelKey(level, key) {
-    if (key && /^[buxdt]:/.test(key)) return key;
-    const s = JSON.stringify((level.rooms || []).map(r => r.map));
+    if (key && /^[buxdtpsgq]:/.test(key)) return key;
+    const s = JSON.stringify((level.rooms || []).map(r => (r.nums ? [r.map, r.nums] : r.map)));
     let h = 0x811c9dc5;
     for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
     return 'h:' + (h >>> 0).toString(36) + s.length.toString(36);
@@ -742,23 +743,29 @@ G.Net = (function () {
       if (!G.Levels.allowed(own)) { say(p.name + " is in a level you haven't unlocked", K.warn); return; }
       return play(own, p.lv, p.lv, p.r);
     }
-    if (/^[dt]:/.test(p.lv)) { say(p.name + ' is in ' + (p.lv[0] === 'd' ? 'a daily challenge' : 'a tower') + ': start it from the title screen', K.textDim); return; }
-    if (/^[bx]:/.test(p.lv)) { say(p.name + ' is in a level this version of the game does not have', K.warn); return; }
+    if (/^p:/.test(p.lv)) { say(p.name + ' is practicing one room', K.textDim); return; }
+    if (/^g:/.test(p.lv)) { say(p.name + ' is in a party game: join the next round', K.textDim); return; }
+    if (/^[dtq]:/.test(p.lv)) { say(p.name + ' is in ' + ({ d: 'a daily challenge', t: 'a tower', q: 'a patch run' })[p.lv[0]] + ': start it from the title screen', K.textDim); return; }
+    if (/^[bxs]:/.test(p.lv)) { say(p.name + ' is in a level this version of the game does not have', K.warn); return; }
     const have = customLevel(p.lv);
     if (have) return play(have.level, have.key, p.lv, p.r);
     askFor(p, p.lv);
     say('asking ' + p.name + ' for their level...', K.textDim);
   }
   function onLevelRequest(m) {
+    // (one answer per player every half second: a flood of requests must not make us flood the room)
+    const p = players.get(m.id);
+    if (!p || now() - (p.askedAt || -9) < 0.5) return;
+    p.askedAt = now();
     const S = G.Play.state;
     const reply = { t: 'lvdata', to: m.id | 0, lv: m.lv };
     // the main levels are in everyone's game: never sent (that would skip their locks)
-    if (typeof m.lv !== 'string' || /^[bxdt]:/.test(m.lv)) { reply.err = 'not a shared level'; send(reply); return; }
+    if (typeof m.lv !== 'string' || /^[bxdtpsgq]:/.test(m.lv)) { reply.err = 'not a shared level'; send(reply); return; }
     if (!S.level || S.netKey !== m.lv) { reply.err = 'they moved on'; send(reply); return; }
     reply.level = {
       name: S.level.name,
       rooms: S.level.rooms.map(r => Object.assign({ name: r.name || '', map: r.map },
-        r.bottomExit ? { bottomExit: true } : {}, Array.isArray(r.hint) ? { hint: r.hint } : {})),
+        r.bottomExit ? { bottomExit: true } : {}, Array.isArray(r.hint) ? { hint: r.hint } : {}, Array.isArray(r.nums) ? { nums: r.nums } : {})),
     };
     const str = JSON.stringify(reply);
     if (str.length > MAX_LEVEL_CHARS) { send({ t: 'lvdata', to: reply.to, lv: m.lv, err: 'level too big to share' }); return; }
@@ -894,6 +901,7 @@ G.Net = (function () {
       const list = [{ key: 'name', label: 'Your name', action: () => this.editName() }];
       if (N.inGame) {
         if (N.inviteLink()) list.push({ key: 'invite', label: 'Copy invite link', action: () => N.copyInvite() });
+        if (st === 'on' && G.Party && G.Party.canStart()) list.push({ key: 'game', label: 'Invite to a game', action: () => G.Game.setScene('race', { back: 'multi', multiBack: this.back }) });
         list.push({ key: 'leave', label: 'Leave this game', action: () => N.leave() });
         if (st === 'on') for (const p of N.players) list.push({ key: 'p' + p.id, player: p, action: () => N.goTo(p), change: () => N.mute(p) });
       } else {

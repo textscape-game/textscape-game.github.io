@@ -49,6 +49,9 @@ G.Cosmetics = (function () {
       // the modes' own summaries ({} while a module is missing or fails)
       get daily() { return summary('Daily'); }, get climb() { return summary('Climb'); },
       get party() { return summary('Party'); }, get seasons() { return summary('Seasons'); },
+      get games() { return summary('Games'); },
+      get patch() { return summary('Patch'); },
+      get boss() { return summary('Boss'); },
       get medals() { return summary('Medals', 'counts'); },
       medal: (k) => (G.Medals && G.Medals.of && best(k) != null ? G.Medals.of(k, best(k)) : null),
       mirrored: () => main.filter(l => best(G.Levels.mirrorKey(l)) != null).length,

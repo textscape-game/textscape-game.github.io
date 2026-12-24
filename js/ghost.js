@@ -4,6 +4,7 @@
 
 // ---------- medals ----------
 // Bronze: beaten (any best time). Silver and gold: under a time worked out from the test player's.
+// The Extras (keys 's:...') have no medals at all.
 G.Medals = (function () {
   // The test player's seconds in each room: id: [room 1, room 2, ...]. Filled in from the solver's routes.
   // (A level that isn't here, or with another number of rooms, has only bronze.)
@@ -35,13 +36,21 @@ G.Medals = (function () {
   const good = (s) => typeof s === 'number' && isFinite(s) && s > 0;
   const table = (id) => (typeof id === 'string' && Object.prototype.hasOwnProperty.call(SECS, id) && Array.isArray(SECS[id]) ? SECS[id] : null);
   const secs = (id, room) => { const t = table(id); return t && good(t[room]) ? t[room] : null; };
-  // { gold, silver } in seconds, or null
-  function targets(key) {
+  // the test player's seconds in each room of that level, or null
+  function times(key) {
     const lv = /^[bx]:/.test(key) ? G.Levels.byKey(key) : null;
     if (!lv) return null;
-    const base = lv.of || lv, t = table(base.id);   // (a mirrored level: without the rooms it leaves out)
+    const base = lv.of || lv, t = table(base.id);
     if (!t || t.length !== base.rooms.length || !t.every(good)) return null;
-    const sum = t.reduce((n, s, i) => n + (!lv.of || G.Levels.canMirror(base, i) ? s : 0), 0);
+    return lv.of ? t.filter((s, i) => G.Levels.canMirror(base, i)) : t;   // (a mirrored level: without the rooms it leaves out)
+  }
+  // each room's part of the gold time, or null
+  const golds = (key) => { const t = times(key); return t && t.map(s => s * GOLD); };
+  // { gold, silver } in seconds, or null
+  function targets(key) {
+    const t = times(key);
+    if (!t) return null;
+    const sum = t.reduce((n, s) => n + s, 0);
     const tenth = (s) => Math.round(s * 10) / 10;
     return sum > 0 ? { gold: tenth(sum * GOLD), silver: tenth(sum * SILVER) } : null;
   }
@@ -65,7 +74,7 @@ G.Medals = (function () {
     }
     return n;
   }
-  return { of, next, counts, secs, targets, SECS };
+  return { of, next, counts, secs, golds, targets, SECS };
 })();
 
 // ---------- ghosts ----------
@@ -83,19 +92,19 @@ G.Ghosts = (function () {
   const ABC = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_';
   const VAL = new Map(Array.from(ABC, (c, i) => [c, i]));
   const FAR = 31, SHIFT = 1024, EDGE = 64;            // EDGE: how far out of its room a ghost can be
-  const ALPHA = 0.35, SPLIT_T = 2;
+  const ALPHA = 0.35;
 
   function hash(s) {
     let h = 2166136261;
     for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
     return (h >>> 0).toString(36);
   }
-  const isKey = (k) => typeof k === 'string' && /^[bxuc]:[\x20-\x7e]{1,78}$/.test(k);
+  const isKey = (k) => typeof k === 'string' && /^[bxucs]:[\x20-\x7e]{1,78}$/.test(k);
   const levelOf = (key) => {
     const lv = !isKey(key) ? null : key.startsWith('c:') ? G.Custom.get(key.slice(2)) : G.Levels.byKey(key);
     return lv && Array.isArray(lv.rooms) && lv.rooms.length && lv.rooms.every(r => r && Array.isArray(r.map)) ? lv : null;
   };
-  const print = (lv) => hash(lv.rooms.map(r => r.map.join('\n')).join('\n\n'));
+  const print = (lv) => hash(lv.rooms.map(r => r.map.join('\n') + (r.nums ? JSON.stringify(r.nums) : '')).join('\n\n'));
   const digits = (n, len) => { let s = ''; for (; len > 0; len--) { s = ABC[n & 63] + s; n >>= 6; } return s; };
 
   // g: { t: ms, at: [ms each room was entered at], rooms: [{ x: [], y: [], f: [] }] }
@@ -235,7 +244,7 @@ G.Ghosts = (function () {
 
   // ---------- recording and playing (looks at every run) ----------
   const fits = (S) => !S.fromEditor && !S.run.midStart && isKey(S.key) && !(S.mode && S.mode.noProgress);
-  let run = null;     // { of: S.run, rec: what's recorded (null: not kept), from, cut, split: { text, d, t } }
+  let run = null;     // { of: S.run, rec: what's recorded (null: not kept), from, cut }
   const mine = (S) => (run && run.of === S.run ? run : null);
   function sample(r, S, jumped) {
     const p = S.player, room = r.rec.rooms[r.rec.rooms.length - 1], n = room.x.length;
@@ -252,13 +261,14 @@ G.Ghosts = (function () {
     if (ms < g.at[i] || ms >= (i + 1 < g.at.length ? g.at[i + 1] : g.t)) return null;
     const r = g.rooms[i], at = (ms - g.at[i]) * RATE / 1000, k = Math.min(Math.floor(at), r.x.length - 1);
     if (r.f[k] === 2) return null;
-    const b = k + 1 < r.x.length && !r.f[k + 1] ? k + 1 : k, q = Math.min(1, at - k);   // (a respawn is a jump, not a slide)
+    const next = k + 1 < r.x.length && !r.f[k + 1] && Math.hypot(r.x[k + 1] - r.x[k], r.y[k + 1] - r.y[k]) < 48;
+    const b = next ? k + 1 : k, q = Math.min(1, at - k);   // (a respawn or a portal is a jump, not a slide)
     return { x: r.x[k] + (r.x[b] - r.x[k]) * q, y: r.y[k] + (r.y[b] - r.y[k]) * q };
   }
   const plugin = {
     start(S) {
       run = null; read = {};
-      if (fits(S)) run = { of: S.run, rec: { at: [], rooms: [] }, split: null };
+      if (fits(S)) run = { of: S.run, rec: { at: [], rooms: [] } };
     },
     room(S, i, fresh) {
       const r = mine(S);
@@ -271,18 +281,10 @@ G.Ghosts = (function () {
           sample(r, S, true);
         }
       } else if (!fresh) r.cut = true;
-      if (!fresh || !i || S.run.assisted || G.Settings.ghost === 'off') return;
-      const best = get(S.key, S.level);
-      if (best) {
-        const d = Math.round(S.run.time * 1000 - best.at[i]) / 1000;
-        r.split = { d, text: (d < 0 ? '-' : '+') + Math.abs(d).toFixed(2), t: SPLIT_T };
-      }
     },
-    update(S, dt) {
+    update(S) {
       const r = mine(S);
-      if (!r) return;
-      if (r.split && (r.split.t -= dt) <= 0) r.split = null;
-      if (!r.rec || S.done) return;
+      if (!r || !r.rec || S.done) return;
       if (S.run.time > MAX_TIME || S.run.assisted) { r.rec = null; return; }
       const room = r.rec.rooms[r.rec.rooms.length - 1];
       if (!room) return;
@@ -304,20 +306,10 @@ G.Ghosts = (function () {
       if (!at) return;
       R.cell(at.x + S.player.w / 2 - C / 2, at.y + S.player.h - C, '@', K.text, ALPHA);
     },
-    // the time against your best run's when you came into this room, under the room's banner and hints
-    screen(S, R) {
-      const r = mine(S), s = r && r.split;
-      if (!s || G.Settings.ghost === 'off' || (S.trans && S.trans.type === 'wipe')) return;
-      const fade = G.clamp(Math.min(s.t / 0.4, (SPLIT_T - s.t) / 0.15), 0, 1), w = s.text.length + 2;
-      const row = CFG.VIEW_TOP + 2 + (S.hint && G.Settings.showHints ? S.hint.lines.length : 0);
-      R.fillCells(Math.floor((CFG.VIEW_COLS - s.text.length) / 2) - 1, row, w, 1, G.bgA(0.8 * fade));
-      R.textCenter(row, s.text, s.d < 0 ? K.good : s.d > 0 ? K.warn : K.textDim, fade);
-    },
   };
   G.Play.plugins.push(plugin);
 
   return {
     has: (key) => !!stored(key), get, encode, decode, place, shown, merge, reset, all,
-    get split() { return run && run.split; },   // (tests)
   };
 })();

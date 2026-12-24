@@ -354,5 +354,105 @@ G.Objects = (function () {
     };
   }
 
-  return { crystal, spring, sideSpring, mover, tracks, key, switches, crumble, collectible, checkpoint, door };
+  // ---------- the text blocks (their rules: G.Physics, js/level.js) ----------
+
+  // Two portals with one number (cells: normally two; any other number of them, or number 0, does nothing). A ring
+  // that turns like a coin, with a spark running around it.
+  function portal(n, cells) {
+    const pair = n > 0 && cells.length === 2, color = () => G.portalColor(pair ? n : 0);
+    return {
+      type: 'portal', n, cells, lock: -1, t: n * 1.7, pop: 0,
+      update(dt, world) {
+        this.t += dt;
+        if (this.pop > 0) this.pop = Math.max(0, this.pop - dt);
+        const p = world.player;
+        if (!pair || !alive(p)) return;
+        const x = p.x, y = p.y, was = this.lock;
+        this.lock = G.Physics.warp(world.room, p, cells, was);
+        if (this.lock < 0 || this.lock === was) return;
+        p.px = p.exactX; p.py = p.exactY;                              // (no streak across the screen)
+        this.pop = 0.25;
+        for (const [cx, cy] of cells) world.fx.burst(cx * C + C / 2, cy * C + C / 2, color(), ['o', '.', "'"], 5, 60);
+        // a collectible that follows you comes along
+        for (const o of world.room.objects) {
+          if (o.type === 'collectible' && o.state === 'follow') { o.x = o.px = o.x + p.x - x; o.y = o.py = o.y + p.y - y; }
+        }
+        if (world.warp) world.warp();                                  // (the camera hurries after you)
+      },
+      render(v) {
+        const c = color(), s = 1.45 + this.pop * 1.6, turn = Math.cos(this.t * 1.5);
+        cells.forEach(([x, y], i) => {
+          const wx = x * C, wy = y * C;
+          if (!pair) { v.cell(wx, wy, 'o', c, 0.6); return; }
+          v.cell(wx, wy + 1.6, 'O', c, 1, s * (0.35 + 0.95 * Math.abs(turn)), s);
+          const a = this.t * 2.2 + i * 3;
+          for (let k = 0; k < 2; k++) v.cell(wx + Math.cos(a + k * Math.PI) * 7.5, wy - 2.2 + Math.sin(a + k * Math.PI) * 5, '.', c, 0.7);
+        });
+      },
+    };
+  }
+
+  // Wind: one object for all of a room's. Drawn as strokes drifting along each unbroken line of cells of
+  // one force, about one for every three cells, fading in and out at the line's ends. Strong wind has
+  // more of them, faster and a little brighter; weak wind fewer and slower.
+  function wind(room, cells) {
+    const SPEED = 3.2, EVERY = 2.8;            // (look only: cells a second, cells between strokes)
+    const force = (x, y) => (room.force ? room.force[y * room.w + x] : O.WIND_FORCE);
+    const lines = [], at = (x, y, t, f) => x >= 0 && y >= 0 && x < room.w && y < room.h && room.grid[y][x] === t && force(x, y) === f;
+    for (const [x, y] of cells) {
+      const t = room.grid[y][x], dx = t === '}' ? 1 : t === '{' ? -1 : 0, dy = t === 'u' ? -1 : 0, f = force(x, y), much = f / O.WIND_FORCE;
+      if (at(x - dx, y - dy, t, f)) continue;     // (not where a line starts)
+      let n = 1;
+      while (at(x + dx * n, y + dy * n, t, f)) n++;
+      const k = Math.max(1, Math.round(n / EVERY * (0.3 + 0.7 * much))), strokes = [];
+      for (let i = 0; i < k; i++) strokes.push((i + 0.7 * G.hash2(x * 3 + i * 7, y * 5 + i)) / k * n);
+      lines.push({ x, y, dx, dy, n, strokes, speed: SPEED * much, a: 0.75 + 0.25 * much });
+    }
+    return {
+      type: 'wind', t: 0,
+      update(dt, world) {
+        this.t += dt;
+        const p = world.player;
+        if (alive(p)) G.Physics.blow(room, dt, p);
+      },
+      render(v) {
+        // only what's on the screen (a big room can have tens of thousands of lines)
+        const S = G.Play && G.Play.state, seen = S && S.room === room, W = G.CFG.VIEW_COLS + 6, H = G.CFG.VIEW_ROWS + 6;
+        const x0 = seen ? S.camX / C - 6 : -1e9, x1 = seen ? x0 + W + 6 : 1e9, y0 = seen ? S.camY / C - 6 : -1e9, y1 = seen ? y0 + H + 6 : 1e9;
+        for (const l of lines) {
+          const ex = l.x + l.dx * l.n, ey = l.y + l.dy * l.n;
+          if (Math.max(l.x, ex) < x0 || Math.min(l.x, ex) > x1 || Math.max(l.y, ey) < y0 || Math.min(l.y, ey) > y1) continue;
+          for (let i = 0; i < l.strokes.length; i++) {
+            const d = (l.strokes[i] + this.t * l.speed) % l.n;           // cells along the line
+            const a = Math.min(1, d + 0.25, (l.n - d) + 0.25) * (i % 2 ? 0.34 : 0.5) * l.a;
+            const x = (l.x + l.dx * (d - 0.5)) * C, y = (l.y + l.dy * (d - 0.5)) * C;
+            if (l.dy) v.cell(x, y, i % 3 ? "'" : '|', K.wind, a, 1, 0.8);
+            else v.cell(x, y, '~', K.wind, a);
+          }
+        }
+      },
+    };
+  }
+
+  // Cursor blocks (c and C cells): one beat for the whole room. Solid, or a faint outline; both blink
+  // twice in the last moment before they swap.
+  function cursors(room) {
+    return {
+      type: 'cursors',
+      update(dt, world) { if (alive(world.player)) G.Physics.tick(room, dt, world.player); },   // (it stands while you're dead)
+      render(v) {
+        const left = O.CURSOR_TIME - room.beat % O.CURSOR_TIME;
+        const dip = left < O.CURSOR_WARN && Math.floor(left / O.CURSOR_WARN * 4) % 2 === 1;
+        room.cursors.forEach((g, i) => {
+          const on = (g.kind === 'c') === room.lit, waiting = on && room.curWaits.includes(i);
+          for (const [x, y] of g.cells) {
+            if (on && !waiting) { v.cell(x * C, y * C, 'I', K.cursor, dip ? 0.45 : 1); v.cell(x * C, y * C, '=', K.cursor, dip ? 0.2 : 0.5); }
+            else v.cell(x * C, y * C, ':', K.cursor, waiting ? 0.7 : dip ? 0.6 : 0.28);
+          }
+        });
+      },
+    };
+  }
+
+  return { portal, wind, cursors, crystal, spring, sideSpring, mover, tracks, key, switches, crumble, collectible, checkpoint, door };
 })();

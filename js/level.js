@@ -23,7 +23,8 @@ G.Level = (function () {
         if (map[y][x] !== '~' || seen.has(x + ',' + y)) continue;
         const cells = floodCells(x, y, (cx, cy) => at(cx, cy) === '~', seen);
         const xs = cells.map(c => c[0]), ys = cells.map(c => c[1]);
-        const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+        const min = (a) => a.reduce((p, q) => Math.min(p, q)), max = (a) => a.reduce((p, q) => Math.max(p, q));   // (Math.min(...a) breaks on huge lists)
+        const x0 = min(xs), x1 = max(xs), y0 = min(ys), y1 = max(ys);
         const m = { cx: x0, cy: y0, cols: x1 - x0 + 1, rows: y1 - y0 + 1, ax: '', line: y0, n0: 0, n1: 0 };
         m.box = cells.length === m.cols * m.rows;
         const best = (ax, line, n0, n1) => { if (n0 + n1 > m.n0 + m.n1) Object.assign(m, { ax, line, n0, n1 }); };
@@ -52,6 +53,65 @@ G.Level = (function () {
     return cells;
   }
 
+  // ---------- the numbers of single cells ----------
+  // Some cells have a number besides their letter: which portals are linked (O: two with the same one)
+  // and how strong the wind is (u { }: 1 to 9). A room has them in
+  //   nums: [[x, y, n, len], ...]      the number n for the len cells from (x, y) to the right (left out: 1 cell)
+  // No entry: a portal without a link, wind of the normal force. Never read nums directly: it can come from anyone.
+  const LINKS = 99, FORCES = 9, MAX_NUMS = 4000, WIND = G.CFG.OBJ.WIND_FORCE;
+  const numMax = (ch) => (ch === 'O' ? LINKS : ch === 'u' || ch === '{' || ch === '}' ? FORCES : 0);   // (0: cells without a number)
+  // -> Map 'x,y' -> n, only of cells that can have one
+  function readNums(def) {
+    const out = new Map(), int = Number.isInteger;
+    if (!def || !Array.isArray(def.nums) || !Array.isArray(def.map)) return out;
+    let left = 1e5;                             // (cells looked at: thousands of long runs over each other would take seconds)
+    for (const q of def.nums.slice(0, MAX_NUMS)) {
+      if (!Array.isArray(q)) continue;
+      const [x, y, n] = q, len = q.length > 3 ? q[3] : 1, row = int(y) && y >= 0 ? def.map[y] : null;
+      if (typeof row !== 'string' || !int(x) || x < 0 || !int(n) || n < 1 || !int(len)) continue;
+      const end = Math.min(row.length, x + len);
+      if (end > x && (left -= end - x) < 0) break;
+      for (let i = x; i < end; i++) if (n <= numMax(row[i])) out.set(i + ',' + y, n);
+    }
+    return out;
+  }
+  // the other way: rows (texts, or arrays of characters) and get(x, y) -> n or nothing => nums, or undefined if there are none
+  function writeNums(rows, get) {
+    const out = [];
+    for (const wind of [false, true]) {                      // (the portals first: with too many entries, wind is what's lost)
+      for (let y = 0; y < rows.length; y++) {
+        let run = null;
+        for (let x = 0; x < rows[y].length; x++) {
+          const ch = rows[y][x], max = numMax(ch), n = max && (ch !== 'O') === wind ? get(x, y) : 0;
+          if (!(n >= 1 && n <= max) || (wind && n === WIND)) { run = null; continue; }
+          if (run && run[2] === n) { run[3] = (run[3] || 1) + 1; continue; }
+          if (out.length >= MAX_NUMS) return out;
+          out.push(run = [x, y, n]);
+        }
+      }
+    }
+    return out.length ? out : undefined;
+  }
+  // put them on a definition (or take the field away)
+  function setNums(def, nums) { if (nums) def.nums = nums; else delete def.nums; return def; }
+  const cleanNums = (def) => { const m = readNums(def); return m.size ? writeNums(def.map, (x, y) => m.get(x + ',' + y)) : undefined; };
+  // { link: [[x, y], ...] } of a room's portals; 0: those without a link
+  function findPortals(def) {
+    const out = {}, nums = readNums(def);
+    def.map.forEach((row, y) => { if (typeof row === 'string') for (let x = row.indexOf('O'); x >= 0; x = row.indexOf('O', x + 1)) { const n = nums.get(x + ',' + y) || 0; (out[n] = out[n] || []).push([x, y]); } });
+    return out;
+  }
+  // Levels made while 2.0 was being built had portals 1, 2 and 3 as letters, and bridges (_): turned into
+  // O and thin floors here, in place
+  function modern(def) {
+    if (!def || !Array.isArray(def.map) || !def.map.some(r => /[123_]/.test(r))) return false;
+    const nums = readNums(def), old = {};
+    def.map.forEach((r, y) => String(r).replace(/[123]/g, (c, x) => { old[x + ',' + y] = +c; return c; }));
+    def.map = def.map.map(r => String(r).replace(/[123]/g, 'O').replace(/_/g, '-'));
+    setNums(def, writeNums(def.map, (x, y) => old[x + ',' + y] || nums.get(x + ',' + y)));
+    return true;
+  }
+
   // Returns { errors: [], warnings: [] } for one room definition.
   function validateRoom(def, label) {
     const errors = [], warnings = [];
@@ -62,6 +122,7 @@ G.Level = (function () {
     }
     const w = typeof def.map[0] === 'string' ? def.map[0].length : 0;
     let spawns = 0, keys = 0, doors = 0;
+    let ports = 0;
     const tracks = [];
     def.map.forEach((row, y) => {
       if (typeof row !== 'string') { errors.push(label + ': row ' + y + ' is not text'); return; }
@@ -73,8 +134,13 @@ G.Level = (function () {
         else if (ch === 'k') keys++;
         else if (ch === '=') doors++;
         else if (ch === ':') tracks.push(x + ',' + y);
+        else if (ch === 'O') ports++;
       }
     });
+    if (ports && !errors.length) {
+      const links = findPortals(def), alone = Object.keys(links).reduce((a, n) => a + (+n && links[n].length === 2 ? 0 : links[n].length), 0);
+      if (alone) warnings.push(label + (alone > 1 ? ': ' + alone + ' portals have no link' : ': a portal has no link'));
+    }
     const movers = findMovers(def.map);
     if (movers.list.some(m => !m.ax)) warnings.push(label + ': platform has no track');
     if (movers.list.some(m => !m.box)) warnings.push(label + ': platform is not a box');
@@ -116,8 +182,12 @@ G.Level = (function () {
       movers: [], mt: 0,                                  // moving platforms and their clock
       flip: false, waits: [], switches: null, groupOf: null,   // switch blocks (A, B)
       keysLeft: 0, locks: [],                             // keys and the locked door cells (=)
+      // (only in rooms that have them:) cursor blocks (c, C) and their beat
+      cursors: null, cursorOf: null, beat: 0, lit: true, curWaits: [],
+      force: null,                                        // the wind's force per cell (null: it's the normal one everywhere)
     };
-    const crumbleCells = [], doorCells = [], switchCells = [];
+    const crumbleCells = [], doorCells = [], switchCells = [], cursorCells = [], windCells = [];
+    let ports = false;
     for (let y = 0; y < h; y++) {
       const src = map[y] || '';
       const row = new Array(w);
@@ -173,6 +243,19 @@ G.Level = (function () {
           case 'B':
             switchCells.push([x, y]);
             break;
+          case 'c':
+          case 'C':
+            cursorCells.push([x, y]);
+            break;
+          case 'u':
+          case '{':
+          case '}':
+            windCells.push([x, y]);
+            break;
+          case 'O':
+            ports = true;
+            ch = ' ';
+            break;
           case 'D':                           // solid while sealed, nothing once open
             doorCells.push([x, y]);
             if (opts.doorOpen) ch = ' ';
@@ -212,6 +295,26 @@ G.Level = (function () {
       }
       room.objects.unshift(G.Objects.switches(room));
     }
+    // the text blocks: their rules are in G.Physics (blow, tick, warp)
+    if (cursorCells.length) {
+      room.cursors = [];
+      room.cursorOf = {};
+      for (const [sx, sy] of cursorCells) {
+        if (seen.has(sx + ',' + sy)) continue;
+        const kind = room.grid[sy][sx];
+        const cells = floodCells(sx, sy, (x, y) => y >= 0 && y < h && x >= 0 && x < w && room.grid[y][x] === kind, seen);
+        for (const [x, y] of cells) room.cursorOf[y * w + x] = room.cursors.length;
+        room.cursors.push({ kind, cells });
+      }
+      room.objects.unshift(G.Objects.cursors(room));
+    }
+    if (windCells.length) {
+      const nums = readNums(def);
+      if (nums.size) { room.force = new Uint8Array(w * h).fill(WIND); for (const [x, y] of windCells) room.force[y * w + x] = nums.get(x + ',' + y) || WIND; }
+      room.objects.unshift(G.Objects.wind(room, windCells));
+    }
+    const links = ports ? findPortals(def) : {};
+    for (const n in links) room.objects.push(G.Objects.portal(+n, links[n]));   // (last: where you come out, nothing else has looked at yet)
     if (doorCells.length) {
       // its label goes below it, where the shaft it closes opens up; a door in the floor has it above
       const x0 = Math.min(...doorCells.map(c => c[0])), x1 = Math.max(...doorCells.map(c => c[0]));
@@ -233,7 +336,7 @@ G.Level = (function () {
   function findExits(room) {
     const out = [];
     if (!room.w || !room.h) return out;
-    const open = (x, y) => { const t = room.grid[y][x]; return t === ' ' || t === '-'; };
+    const open = (x, y) => { const t = room.grid[y][x]; return t === ' ' || t === '-' || t === 'u' || t === '{' || t === '}'; };
     const scan = (side, n, at) => {
       let s = -1;
       for (let i = 0; i <= n; i++) {
@@ -297,18 +400,19 @@ G.Level = (function () {
 
   // A copy of a room without what belongs to its level: collectibles, hints, signs, demo ghosts, the
   // sealed door and its secret way out. flip: turned left to right as well.
-  const TURNED = { '<': '>', '>': '<', '(': ')', ')': '(' };
+  const TURNED = { '<': '>', '>': '<', '(': ')', ')': '(', '{': '}', '}': '{' };
   function bare(def, flip) {
     const out = { name: def.name || '', map: def.map.map((row) => {
       const r = row.replace(/\*/g, ' ').replace(/D/g, '#');
       return flip ? Array.from(r, c => TURNED[c] || c).reverse().join('') : r;
     }) };
     if (def.bottomExit) out.bottomExit = true;
-    return out;
+    const nums = readNums(def);
+    return setNums(out, nums.size ? writeNums(out.map, (x, y) => nums.get((flip ? out.map[y].length - 1 - x : x) + ',' + y)) : undefined);
   }
   const mirror = (def) => bare(def, true);
 
-  return { bare, mirror, tile, validateRoom, validateLevel, build, findExits, findMovers, spawnPos, collectibleIds, countCollectibles, countCollected, emptyRoomDef };
+  return { MAX_NUMS, numMax, readNums, writeNums, setNums, cleanNums, findPortals, modern, bare, mirror, tile, validateRoom, validateLevel, build, findExits, findMovers, spawnPos, collectibleIds, countCollectibles, countCollected, emptyRoomDef };
 })();
 
 // The game's own levels: their keys (progress, multiplayer), what is unlocked, the secret level.
@@ -320,16 +424,21 @@ G.Levels = (function () {
   const PAGE = 10;                                    // levels on a page of the level select
   const main = () => G.TEST_LEVELS || [];
   const community = () => G.COMMUNITY_LEVELS || [];
+  const chase = () => G.CHASE_LEVELS || [];           // (the Extras page: chases, bosses...; key 's:<id>')
   const secretLevel = () => G.SECRET_LEVEL || null;
   // Progress is kept under the id, so a level can be renamed (a level reworked a lot gets a new id).
   const key = (lv) => 'b:' + lv.id;
   const communityKey = (lv) => 'u:' + lv.id;
+  const chaseKey = (lv) => 's:' + lv.id;
   const isSecret = (lv) => !!lv && (lv.of || lv) === secretLevel();   // (its mirrored one too)
   const beaten = (lv) => G.Progress.get(key(lv)).best != null;
   // a main level opens once the one before it is beaten; a rebuilt level's old id (`was`) counts here
   // too, so what a player has opened stays open
   const passed = (lv) => beaten(lv) || (!!lv.was && G.Progress.get('b:' + lv.was).best != null);
   const unlocked = (i) => i <= 0 || passed(main()[i - 1]) || passed(main()[i]);
+  // an extra level opens once main level number `after` is beaten (10 if it doesn't say)
+  const extraAfter = (lv) => main()[(lv.after || PAGE) - 1];
+  const extraOpen = (lv) => { const n = lv.after || PAGE; return passed(main()[n - 1]) || (n < main().length && passed(main()[n])); };
   const gauntletVisible = () => !!secretLevel() && (!!G.Progress.get(key(secretLevel())).opened || beaten(secretLevel()));
   // Mirror levels: every main level (and The Gauntlet) turned left to right, open once the normal one
   // is beaten. { id, name, rooms, of: the normal level }, made when first needed; key 'x:<id>'.
@@ -343,7 +452,7 @@ G.Levels = (function () {
     return m;
   }
   const mirrorKey = (lv) => 'x:' + lv.id;
-  const allowed = (lv) => (lv && lv.of ? beaten(lv.of) : isSecret(lv) ? gauntletVisible() : main().includes(lv) ? unlocked(main().indexOf(lv)) : true);
+  const allowed = (lv) => (lv && lv.of ? beaten(lv.of) : isSecret(lv) ? gauntletVisible() : chase().includes(lv) ? extraOpen(lv) : main().includes(lv) ? unlocked(main().indexOf(lv)) : true);
   // "3. Walls", "21. The Gauntlet"
   function title(lv) {
     if (lv.of) return title(lv.of) + ' (mirror)';
@@ -379,10 +488,10 @@ G.Levels = (function () {
       const lv = main().concat(s || []).find(l => mirrorKey(l) === k);
       return lv ? mirrorOf(lv) : null;
     }
-    return main().find(l => key(l) === k) || (s && key(s) === k ? s : null) || community().find(l => communityKey(l) === k) || null;
+    return main().find(l => key(l) === k) || (s && key(s) === k ? s : null) || community().find(l => communityKey(l) === k) || chase().find(l => chaseKey(l) === k) || null;
   }
-  const keyOf = (lv) => (lv.of ? mirrorKey(lv) : community().includes(lv) ? communityKey(lv) : key(lv));
-  return { PAGE, mirrorOf, mirrorKey, canMirror, key, keyOf, communityKey, isSecret, beaten, unlocked, allowed, title, secret, gauntletVisible, open, next, byKey };
+  const keyOf = (lv) => (lv.of ? mirrorKey(lv) : community().includes(lv) ? communityKey(lv) : chase().includes(lv) ? chaseKey(lv) : key(lv));
+  return { PAGE, mirrorOf, mirrorKey, canMirror, key, keyOf, communityKey, chaseKey, isSecret, beaten, unlocked, extraAfter, allowed, title, secret, gauntletVisible, open, next, byKey };
 })();
 
 // Collision helpers shared by everything that moves.
@@ -395,6 +504,11 @@ G.Physics = (function () {
     if ((t === 'B') !== !!room.flip) return false;
     return !(room.waits && room.waits.length && room.waits.includes(room.groupOf[cy * room.w + cx]));
   }
+  // is the cursor block at (cx, cy) solid now? c in the first half of the beat, C in the second
+  function cursorSolid(room, cx, cy, t) {
+    if ((t === 'c') !== room.lit) return false;
+    return !(room.curWaits.length && room.curWaits.includes(room.cursorOf[cy * room.w + cx]));
+  }
   // skip: a moving platform to leave out
   function solidRect(room, x, y, w, h, skip) {
     const x0 = Math.floor(x / C), x1 = Math.floor((x + w - 1) / C);
@@ -405,9 +519,11 @@ G.Physics = (function () {
       for (let cx = x0; cx <= x1; cx++) {
         if (cx < 0 || cx >= room.w) continue;
         const t = row[cx];
+        if (t === ' ') continue;
         // (D: the sealed door, only in the map while it's sealed; =: a locked door, until the keys are taken)
         if (t === '#' || t === '%' || t === 'D' || t === '=') return true;
         if ((t === 'A' || t === 'B') && switchSolid(room, cx, cy, t)) return true;
+        if ((t === 'c' || t === 'C') && cursorSolid(room, cx, cy, t)) return true;
       }
     }
     const movers = room.movers;
@@ -427,7 +543,8 @@ G.Physics = (function () {
     const x0 = Math.floor(x / C), x1 = Math.floor((x + w - 1) / C);
     const row = room.grid[cy];
     for (let cx = x0; cx <= x1; cx++) {
-      if (cx >= 0 && cx < room.w && row[cx] === '-') return true;
+      if (cx < 0 || cx >= room.w) continue;
+      if (row[cx] === '-') return true;
     }
     return false;
   }
@@ -526,5 +643,67 @@ G.Physics = (function () {
   }
   function settle(room, p) { room.waits = room.waits.filter(i => inGroup(room.switches[i], p)); }
 
-  return { solidRect, oneWayAt, overlap, moverAt, placeMovers, advance, swap, settle };
+  // ---------- cursor blocks ----------
+  // One step of the room's beat (after the player moved): they swap every CURSOR_TIME seconds. A group
+  // that turns solid where you are waits until you have left it.
+  function tick(room, dt, p) {
+    room.beat += dt;
+    const lit = Math.floor(room.beat / O.CURSOR_TIME) % 2 === 0;
+    if (lit !== room.lit) {
+      room.lit = lit;
+      const kind = lit ? 'c' : 'C', waits = [];
+      room.cursors.forEach((g, i) => { if (g.kind === kind && inGroup(g, p)) waits.push(i); });
+      room.curWaits = waits;
+    } else if (room.curWaits.length) room.curWaits = room.curWaits.filter(i => inGroup(room.cursors[i], p));
+  }
+
+  // ---------- wind ----------
+  // The column over the player's middle, from the head to a little below the feet, for wind going up
+  // (so you float just above its top and can step off onto a floor there); the cell the middle is in
+  // for wind to a side. A dash cuts through it, and hanging on a wall you hold on.
+  const windAt = (room, x, y) => (room.force ? room.force[y * room.w + x] / O.WIND_FORCE : 1);   // (1: normal)
+  function blow(room, dt, p) {
+    if (p.state !== 'normal') return;
+    const cx = Math.floor((p.x + p.w / 2) / C);
+    if (cx < 0 || cx >= room.w) return;
+    const cy = Math.floor((p.y + p.h / 2) / C), t = cy >= 0 && cy < room.h ? room.grid[cy][cx] : ' ';
+    if (t === '{' || t === '}') {
+      // moved, not sped up: your own running sets the speed anew in every step
+      const vx = p.vx;
+      p.moveX((t === '}' ? 1 : -1) * O.WIND_SIDE * windAt(room, cx, cy) * dt, room);
+      p.vx = vx;
+    }
+    const y0 = Math.max(0, Math.floor(p.y / C)), y1 = Math.min(room.h - 1, Math.floor((p.y + p.h - 1 + O.WIND_HOVER) / C));
+    for (let y = y0; y <= y1; y++) {
+      if (room.grid[y][cx] !== 'u') continue;
+      const k = windAt(room, cx, y), g = P.GRAVITY * dt, goal = -O.WIND_UP * k - g;         // (what gravity takes back in the next step is added)
+      if (p.vy > goal) p.vy = Math.max(goal, p.vy - (p.vy > 0 ? O.WIND_CATCH : O.WIND_LIFT) * Math.max(1, k) * dt - g);
+      return;
+    }
+  }
+
+  // ---------- portals ----------
+  // pair: the two cells; lock: the one you came out of and are still in (-1: none). Touch one and you
+  // are in the middle of the other, with everything else (speed, dash) as it was. If a wall is in the
+  // way there, up to PORTAL_SLIDE units beside it; if even that isn't free, nothing happens.
+  // Returns the new lock.
+  function warp(room, p, pair, lock) {
+    const inside = (i) => overlap(p.x, p.y, p.w, p.h, pair[i][0] * C, pair[i][1] * C, C, C);
+    if (lock >= 0 && inside(lock)) return lock;
+    const from = inside(0) ? 0 : inside(1) ? 1 : -1;
+    if (from < 0) return -1;
+    const to = pair[1 - from], x = to[0] * C + Math.floor((C - p.w) / 2), y = to[1] * C + Math.floor((C - p.h) / 2);
+    let best = null, far = 1e9;
+    for (let dy = -O.PORTAL_SLIDE; dy <= O.PORTAL_SLIDE; dy++) {
+      for (let dx = -O.PORTAL_SLIDE; dx <= O.PORTAL_SLIDE; dx++) {
+        const d = dx * dx + dy * dy;
+        if (d < far && !solidRect(room, x + dx, y + dy, p.w, p.h)) { best = [x + dx, y + dy]; far = d; }
+      }
+    }
+    if (!best) return -1;
+    [p.x, p.y] = best;
+    return 1 - from;
+  }
+
+  return { solidRect, oneWayAt, overlap, moverAt, placeMovers, advance, swap, settle, tick, blow, windAt, warp };
 })();

@@ -570,6 +570,7 @@
 
     die(world) {
       if (this.state === 'dead') return;
+      if (world.guard && world.guard(this)) return;   // (something stops this death: js/game.js, guard)
       this.state = 'dead';
       this.vx = 0; this.vy = 0;
       world.onDeath(this);

@@ -2,14 +2,19 @@
 // In-browser level editor. Edits custom levels (saved automatically to localStorage).
 G.Editor = (function () {
   const CFG = G.CFG, K = CFG.COLORS, COLS = CFG.VIEW_COLS, VROWS = CFG.VIEW_ROWS, VTOP = CFG.VIEW_TOP;
-  const MAX_W = 400, MAX_H = 200;
+  const MAX_W = 400, MAX_H = 200, MAX_CELLS = 600000;   // (cells: of all rooms of a level that comes from outside)
   // The view: camX/camY is the map cell (fractions allowed) at the view's top-left, and each map
   // cell is drawn zoom times its normal size. The camera may go MARGIN cells past the room's edges.
   const MAX_ZOOM = 2, ZOOM_STEP = Math.pow(2, 1 / 4), MARGIN = 3;
   const WHEEL_STEP = 50;   // wheel movement (pixels) per zoom step; a mouse notch is about 100
+  const WIND = CFG.OBJ.WIND_FORCE, isWind = (ch) => ch === 'u' || ch === '{' || ch === '}';
   const E = {
-    level: null, ri: 0, grid: null, camX: 0, camY: 0, zoom: 1, brush: '#',
-    undo: [], redo: [], msg: '', msgT: 0, msgErr: false, help: false,
+    level: null, ri: 0, camX: 0, camY: 0, zoom: 1, brush: '#',
+    grid: null, nums: null,        // the room's cells, and their numbers (0: none): a portal's link, the wind's force
+    force: WIND,                   // the force the wind brushes paint with
+    hand: null,                    // the portal waiting to be linked: { cx, cy }
+    undo: [], redo: [], msg: '', msgT: 0, msgErr: false,
+    help: 0,                       // the help page that's open (1, 2), or 0
     mouse: { col: -1, row: -1 },   // where the mouse is, in screen cells (with fractions)
     drag: null, delArm: 0,
     pick: null,                    // the tile group whose list is open (a number key picks from it), or null
@@ -27,16 +32,27 @@ G.Editor = (function () {
     let w = 0;
     for (const r of map) w = Math.max(w, r.length);
     E.grid = map.map(r => r.padEnd(w, ' ').split('').map(c => (G.isLegend(c) ? c : ' ')));
+    E.nums = map.map(() => new Array(w).fill(0));
+    for (const [k, n] of G.Level.readNums(room())) { const [x, y] = k.split(','); E.nums[y][x] = n; }
+    E.hand = null;
+    cleanLinks();
     E.ver++;
     clampCam();
   }
-  function syncGrid() { room().map = E.grid.map(r => r.join('')); }
-  function save() { syncGrid(); G.Custom.put(E.level); }
+  function syncGrid() {
+    room().map = E.grid.map(r => r.join(''));
+    G.Level.setNums(room(), G.Level.writeNums(E.grid, (x, y) => E.nums[y][x]));
+  }
+  function save() {
+    syncGrid(); G.Custom.put(E.level);
+    if (room().nums && room().nums.length >= G.Level.MAX_NUMS) flash('Too many bits of wind with their own force: some are lost.', true);
+  }
   function snapshot() { syncGrid(); return JSON.stringify({ rooms: E.level.rooms, ri: E.ri }); }
   function pushUndo() {
     E.undo.push(snapshot());
     if (E.undo.length > 150) E.undo.shift();
     E.redo.length = 0;
+    lastArea = null;   // (the next change of a wind's force is a step of its own)
   }
   function restore(s) {
     const o = JSON.parse(s);
@@ -99,29 +115,166 @@ G.Editor = (function () {
     }
   }
 
-  function setCell(cx, cy, ch) {
+  // n: the cell's number (left out: none)
+  function setCell(cx, cy, ch, n) {
     if (!(cy >= 0 && cy < roomH() && cx >= 0 && cx < roomW())) return;
     E.ver++;
     if (ch === '@') {
       for (const row of E.grid) for (let x = 0; x < row.length; x++) if (row[x] === '@') row[x] = ' ';
     }
+    const linked = E.grid[cy][cx] === 'O' && E.nums[cy][cx];
     E.grid[cy][cx] = ch;
+    E.nums[cy][cx] = n || 0;
+    if (linked) cleanLinks();   // (its partner is alone now)
   }
-  function line(x0, y0, x1, y1, ch) {
+  function line(x0, y0, x1, y1, ch, n) {
     const dx = Math.abs(x1 - x0), dy = Math.abs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
     let err = dx - dy;
     for (;;) {
-      setCell(x0, y0, ch);
+      setCell(x0, y0, ch, n);
       if (x0 === x1 && y0 === y1) break;
       const e2 = 2 * err;
       if (e2 > -dy) { err -= dy; x0 += sx; }
       if (e2 < dx) { err += dx; y0 += sy; }
     }
   }
-  function fillRect(a, b, ch) {
+  function fillRect(a, b, ch, n) {
     const x0 = Math.min(a.cx, b.cx), x1 = Math.max(a.cx, b.cx), y0 = Math.min(a.cy, b.cy), y1 = Math.max(a.cy, b.cy);
     if (ch === '@') { setCell(b.cx, b.cy, '@'); return; }
-    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) setCell(x, y, ch);
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) setCell(x, y, ch, n);
+  }
+  const brushNum = (ch) => (isWind(ch) ? E.force : 0);   // the number a brush paints
+
+  // ---------- portals ----------
+  // Two portals with the same number are linked. A link has always two: whatever takes one away
+  // (painting over it, cutting the room) leaves the other without a number.
+  function portals() {
+    const out = [];
+    E.grid.forEach((row, y) => { for (let x = row.indexOf('O'); x >= 0; x = row.indexOf('O', x + 1)) out.push({ cx: x, cy: y, n: E.nums[y][x] }); });
+    return out;
+  }
+  function cleanLinks() {
+    const count = {}, all = portals();
+    for (const p of all) count[p.n] = (count[p.n] || 0) + 1;
+    for (const p of all) if (p.n && count[p.n] !== 2) E.nums[p.cy][p.cx] = 0;
+  }
+  // the smallest number no link has (so the colors stay different), 0: all are used
+  function freeLink(all) {
+    const used = new Set(all.map(p => p.n)), max = G.Level.numMax('O');
+    for (let n = 1; n <= max; n++) if (!used.has(n)) return n;
+    return 0;
+  }
+  // links two portals; the ones they were linked to are left alone
+  function link(a, b) {
+    const na = E.nums[a.cy][a.cx], nb = E.nums[b.cy][b.cx], all = portals(), n = na || nb || freeLink(all);
+    if (!n) return flash('No more links: ' + G.Level.numMax('O') + ' in a room is the most.', true);
+    for (const p of all) if (p.n && (p.n === na || p.n === nb)) E.nums[p.cy][p.cx] = 0;
+    E.nums[a.cy][a.cx] = E.nums[b.cy][b.cx] = n;
+    E.ver++;
+  }
+  // the portal in hand, if it's still there and the portal brush too
+  function inHand() {
+    const h = E.hand;
+    if (h && !(E.brush === 'O' && E.grid[h.cy] && E.grid[h.cy][h.cx] === 'O')) E.hand = null;
+    return E.hand;
+  }
+  // the portal without a link that a new one at c would be linked to: the nearest
+  function alone(c, all) {
+    const d = (p) => Math.hypot(p.cx - c.cx, (p.cy - c.cy) * CFG.ASPECT);
+    return all.filter(p => !p.n && !(p.cx === c.cx && p.cy === c.cy)).reduce((a, p) => (!a || d(p) < d(a) ? p : a), null);
+  }
+  // A click with the portal brush: on a portal, it's taken in hand, or linked to the one in hand;
+  // anywhere else, a new one, linked to the one in hand or to one without a link.
+  function clickPortal(c) {
+    const h = inHand();
+    if (E.grid[c.cy][c.cx] === 'O') {
+      E.hand = h ? null : c;
+      E.msgT = 0;
+      if (h) linkHand(h, c);
+      return;
+    }
+    pushUndo();
+    const to = h || alone(c, portals());
+    setCell(c.cx, c.cy, 'O');
+    if (to) link(to, c);
+    E.hand = null;
+    save();
+  }
+  function linkHand(h, c) {
+    const n = E.nums[h.cy][h.cx];
+    if ((h.cx === c.cx && h.cy === c.cy) || (n && n === E.nums[c.cy][c.cx])) return;   // itself, or its partner: nothing to do
+    if (!n && !E.nums[c.cy][c.cx] && !freeLink(portals())) { link(h, c); return; }   // (only says that there are no more)
+    pushUndo();
+    link(h, c);
+    save();
+  }
+
+  // ---------- wind ----------
+  // Marks the cells connected to (cx, cy) that have the same wind with the same force, and lists
+  // them (y * w + x) in cells from index at on; returns the end of that list.
+  function flood(cx, cy, seen, cells, at) {
+    const w = roomW(), h = roomH(), ch = E.grid[cy][cx], f = E.nums[cy][cx] || WIND;
+    let end = at;
+    const add = (x, y) => {
+      if (x < 0 || y < 0 || x >= w || y >= h || seen[y * w + x] || E.grid[y][x] !== ch || (E.nums[y][x] || WIND) !== f) return;
+      seen[y * w + x] = 1;
+      cells[end++] = y * w + x;
+    };
+    add(cx, cy);
+    for (let i = at; i < end; i++) {
+      const x = cells[i] % w, y = (cells[i] - x) / w;
+      add(x + 1, y); add(x - 1, y); add(x, y + 1); add(x, y - 1);
+    }
+    return end;
+  }
+  // every area of wind: { n: force, size, cx, cy: its cell nearest to the middle } (worked out again when the map changes)
+  let areas = { ver: -1, list: [] };
+  function windAreas() {
+    if (areas.ver === E.ver) return areas.list;
+    const w = roomW(), list = [], seen = new Uint8Array(w * roomH()), cells = new Int32Array(w * roomH());
+    let end = 0;
+    E.grid.forEach((row, y) => {
+      for (let x = 0; x < w; x++) {
+        if (!isWind(row[x]) || seen[y * w + x]) continue;
+        const from = end;
+        let sx = 0, sy = 0, best = null, bd = Infinity;
+        end = flood(x, y, seen, cells, from);
+        for (let i = from; i < end; i++) { sx += cells[i] % w; sy += Math.floor(cells[i] / w); }
+        sx /= end - from; sy /= end - from;
+        for (let i = from; i < end; i++) {
+          const cx = cells[i] % w, cy = Math.floor(cells[i] / w), d = Math.abs(cx - sx) + Math.abs(cy - sy);
+          if (d < bd) { bd = d; best = { n: E.nums[y][x] || WIND, size: end - from, cx, cy }; }
+        }
+        list.push(best);
+      }
+    });
+    areas = { ver: E.ver, list };
+    return list;
+  }
+  // The force keys: d 1 or -1. With the mouse over wind, that whole area; otherwise the wind brushes.
+  let lastArea = null;   // the area the keys changed last: kept while nothing else changes, so it doesn't grow into a neighbor of the same force
+  function changeForce(d) {
+    const c = E.drag ? null : mouseCell(), w = roomW();
+    if (!c || !isWind(E.grid[c.cy][c.cx])) {
+      if (isWind(E.brush)) E.force = G.clamp(E.force + d, 1, 9);
+      else flash('Pick wind, or point at some, to change its force.');
+      return;
+    }
+    const at = c.cy * w + c.cx, again = lastArea && lastArea.ver === E.ver && lastArea.grid === E.grid && lastArea.cells.includes(at);
+    let area = lastArea;
+    if (!again) {
+      const cells = new Int32Array(w * roomH());
+      area = { grid: E.grid, ver: -1, cells: cells.slice(0, flood(c.cx, c.cy, new Uint8Array(cells.length), cells, 0)) };
+    }
+    const old = E.nums[c.cy][c.cx] || WIND, f = G.clamp(old + d, 1, 9);
+    if (f !== old) {
+      if (!again) pushUndo();   // (a few presses on one area are one undo)
+      for (const i of area.cells) E.nums[Math.floor(i / w)][i % w] = f;
+      E.ver++;
+      save();
+      area.ver = E.ver; lastArea = area;
+    }
+    flash('Force of this wind: ' + f + (f === WIND ? ' (normal)' : '') + '.');
   }
 
   // ---------- rooms ----------
@@ -178,21 +331,24 @@ G.Editor = (function () {
   }
   function resize(code, shift) {
     const w = roomW(), h = roomH();
-    const blankRow = (n) => new Array(n).fill(' ');
     let changed = false;
     pushUndo();
+    // (the numbers go with their cells)
+    const both = (fn) => { fn(E.grid, ' '); fn(E.nums, 0); changed = true; };
     if (!shift) {
-      if (code === 'ArrowRight' && w < MAX_W) { E.grid.forEach(r => r.push(' ')); changed = true; }
-      if (code === 'ArrowLeft' && w > COLS) { E.grid.forEach(r => r.pop()); changed = true; }
-      if (code === 'ArrowDown' && h < MAX_H) { E.grid.push(blankRow(w)); changed = true; }
-      if (code === 'ArrowUp' && h > VROWS) { E.grid.pop(); changed = true; }
+      if (code === 'ArrowRight' && w < MAX_W) both((g, v) => g.forEach(r => r.push(v)));
+      if (code === 'ArrowLeft' && w > COLS) both((g) => g.forEach(r => r.pop()));
+      if (code === 'ArrowDown' && h < MAX_H) both((g, v) => g.push(new Array(w).fill(v)));
+      if (code === 'ArrowUp' && h > VROWS) both((g) => g.pop());
     } else {
-      if (code === 'ArrowLeft' && w < MAX_W) { E.grid.forEach(r => r.unshift(' ')); changed = true; }
-      if (code === 'ArrowRight' && w > COLS) { E.grid.forEach(r => r.shift()); changed = true; }
-      if (code === 'ArrowUp' && h < MAX_H) { E.grid.unshift(blankRow(w)); changed = true; }
-      if (code === 'ArrowDown' && h > VROWS) { E.grid.shift(); changed = true; }
+      if (code === 'ArrowLeft' && w < MAX_W) both((g, v) => g.forEach(r => r.unshift(v)));
+      if (code === 'ArrowRight' && w > COLS) both((g) => g.forEach(r => r.shift()));
+      if (code === 'ArrowUp' && h < MAX_H) both((g, v) => g.unshift(new Array(w).fill(v)));
+      if (code === 'ArrowDown' && h > VROWS) both((g) => g.shift());
     }
     if (!changed) { E.undo.pop(); return flash('Rooms are at least ' + COLS + 'x' + VROWS + ' (the screen size).', true); }
+    E.hand = null;
+    cleanLinks();   // (a portal may have been cut off)
     E.ver++;
     clampCam();
     save();
@@ -205,28 +361,34 @@ G.Editor = (function () {
     return {
       name: E.level.name,
       rooms: E.level.rooms.map(r => Object.assign({ name: r.name || '' }, r.bottomExit ? { bottomExit: true } : {},
-        Array.isArray(r.hint) && r.hint.length ? { hint: r.hint.slice() } : {}, { map: r.map.slice() })),
+        Array.isArray(r.hint) && r.hint.length ? { hint: r.hint.slice() } : {}, { map: r.map.slice() }, r.nums ? { nums: r.nums } : {})),
     };
   }
   function slug(s) { return (s || 'level').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'level'; }
+  // JSON to read: indented, but each entry of nums on one line (never inside a text: there the quotes would be \")
+  const pretty = (o) => JSON.stringify(o, null, 2).replace(/"nums": \[[\d\s,[\]]*\]/g, all => all.replace(/\[\s+\d+(?:,\s+\d+)*\s+\]/g, m => m.replace(/\s+/g, '').replace(/,/g, ', ')));
   function exportJson() {
     const name = slug(E.level.name) + '.json';
-    G.UI.download(name, JSON.stringify(plainLevel(), null, 2));
+    G.UI.download(name, pretty(plainLevel()));
     flash('Exported ' + name + '.');
   }
   // Turn untrusted level data (an imported file, or a level shared in multiplayer) into a clean level.
   function sanitize(d) {
     if (!d || !Array.isArray(d.rooms) || !d.rooms.length) throw new Error('no rooms in file');
     if (d.rooms.length > 60) throw new Error('too many rooms');
+    let cells = 0;
     const rooms = d.rooms.map((r, i) => {
       if (!r || !Array.isArray(r.map)) throw new Error('room ' + (i + 1) + ' has no map');
       if (r.map.length > MAX_H) throw new Error('room ' + (i + 1) + ' is too tall');
       const rows = r.map.map(x => String(x));
       const w = Math.max(COLS, ...rows.map(x => x.length));
       if (w > MAX_W) throw new Error('room ' + (i + 1) + ' is too wide');
+      if ((cells += w * Math.max(VROWS, rows.length)) > MAX_CELLS) throw new Error('the level is too big');   // (short rows are filled up)
       while (rows.length < VROWS) rows.push('');
+      if (rows.some(x => /[123_]/.test(x))) { const q = { map: rows, nums: r.nums }; G.Level.modern(q); rows.splice(0, rows.length, ...q.map); r = Object.assign({}, r, { nums: q.nums }); }
       const map = rows.map(x => x.padEnd(w, ' ').split('').map(c => (c === 'D' ? '#' : G.isLegend(c) ? c : ' ')).join(''));   // (D: the built-in levels' sealed door)
-      const out = { name: String(r.name || '').slice(0, 40), map };
+      const out = { name: G.toAscii(String(r.name || '')).slice(0, 40), map };
+      G.Level.setNums(out, G.Level.cleanNums({ map, nums: r.nums }));
       if (r.bottomExit) out.bottomExit = true;
       if (Array.isArray(r.hint)) out.hint = r.hint.slice(0, 2).map(h => String(h).replace(/[^\x20-\x7e]/g, '').slice(0, 60));
       return out;
@@ -248,13 +410,24 @@ G.Editor = (function () {
   function copyJs() {
     // as a community level (js/levels/community.js explains the fields)
     const lv = plainLevel(), id = slug(lv.name);
-    const text = 'G.COMMUNITY_LEVELS.push(' + JSON.stringify(Object.assign({ id, author: '' }, lv), null, 2) + ');\n';
+    const text = 'G.COMMUNITY_LEVELS.push(' + pretty(Object.assign({ id, author: '' }, lv)) + ');\n';
     const fallback = () => G.UI.showModal('Copy this text (Ctrl+C), then paste it at the end of js/levels/community.js:', text);
     if (navigator.clipboard && window.isSecureContext) {
       navigator.clipboard.writeText(text).then(() => flash('Copied as JS. Paste it at the end of js/levels/community.js.'), fallback);
     } else {
       fallback();
     }
+  }
+  // the level as a link (js/share.js)
+  function copyLink() {
+    save();
+    const v = G.Level.validateLevel(E.level);
+    if (v.errors.length) return flash(v.errors[0], true);
+    G.Share.link(plainLevel()).then((link) => {
+      const show = () => G.UI.showModal('Send this link to your friends (it is selected: Ctrl+C / Cmd+C copies it).', link);
+      const ok = () => flash(link.length > G.Share.LONG ? 'Copied. Long link: if a chat cuts it, press E (file).' : 'Link copied. Paste it to your friends.');
+      if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(link).then(ok, show); else show();
+    }).catch((e) => flash(e.message, true));
   }
   // ---------- playtest ----------
   function playtest(fromMouse) {
@@ -283,12 +456,12 @@ G.Editor = (function () {
     if (!lvl) { G.Game.setScene('select', { mode: 'edit' }); return false; }
     E.level = lvl;
     E.ri = G.clamp(roomIdx || 0, 0, lvl.rooms.length - 1);
-    E.undo = []; E.redo = []; E.camX = 0; E.camY = 0; E.help = false; E.pick = null;
+    E.undo = []; E.redo = []; E.camX = 0; E.camY = 0; E.help = 0; E.pick = null;
     loadGrid();
     return true;
   }
   function enter(arg) {
-    E.drag = null;
+    E.drag = null; E.hand = null;
     if (arg.levelId) { if (!openLevel(arg.levelId, arg.roomIdx)) return; }
     else if (arg.resume && E.level) { if (arg.roomIdx != null && arg.roomIdx !== E.ri) switchRoom(arg.roomIdx); }
     if (arg.msg) flash(arg.msg);
@@ -304,8 +477,12 @@ G.Editor = (function () {
   }
 
   function handleKey(ev) {
-    if (E.help) { E.help = false; return; }
     const k = ev.key, code = ev.code;
+    if (E.help) {   // the arrows turn the page, any other key closes it
+      if (code === 'ArrowRight' || code === 'ArrowLeft') E.help = code === 'ArrowRight' ? 2 : 1;
+      else E.help = 0;
+      return;
+    }
     // a tile group is open: its number picks a tile, Esc closes it, any other key closes it and
     // does what it always does (so another group's number opens that group)
     if (E.pick != null) {
@@ -322,9 +499,10 @@ G.Editor = (function () {
     }
     if (code !== 'Delete') E.delArm = 0;
     if (code === 'Space') return;    // held with a drag, it moves the view (X is the eraser)
-    // (a 'B' without Shift is Caps Lock on the bottom-exit key, not the switch block)
-    if (k && k.length === 1 && G.PALETTE.includes(k) && !(k === 'B' && !ev.shift)) { E.brush = k; return; }
-    const dm = /^Digit([0-9])$/.exec(code);   // 1-5: open that tile group
+    // (a 'B' without Shift is Caps Lock on the bottom-exit key, not the switch block; the digits open
+    // groups, c copies as JS, { } move the room: those tiles are picked from their group, 6)
+    if (k && k.length === 1 && G.PALETTE.includes(k) && !'123cC{}'.includes(k) && !(k === 'B' && !ev.shift)) { E.brush = k; return; }
+    const dm = /^Digit([0-9])$/.exec(code);   // 1-6: open that tile group
     if (dm) { if (G.TILE_GROUPS[+dm[1] - 1]) E.pick = +dm[1] - 1; return; }
     // arrows move the view by whole cells on screen: more map cells when zoomed out
     const step = Math.max(1, Math.round((ev.shift ? 8 : 1) / E.zoom));
@@ -333,10 +511,16 @@ G.Editor = (function () {
       case ']': switchRoom(E.ri + 1); return;
       case '{': moveRoom(-1); return;
       case '}': moveRoom(1); return;
-      case '?': E.help = true; return;
+      case '?': E.help = 1; return;
+      case ',': changeForce(-1); return;
+      case '.': changeForce(1); return;
     }
     switch (code) {
-      case 'Escape': save(); G.Game.setScene('select', { mode: 'edit', selectId: E.level.id }); return;
+      case 'Escape':
+        if (inHand()) { E.hand = null; return; }
+        save();
+        G.Game.setScene('select', { mode: 'edit', selectId: E.level.id });
+        return;
       case 'ArrowLeft': E.camX -= step; clampCam(); return;
       case 'ArrowRight': E.camX += step; clampCam(); return;
       case 'ArrowUp': E.camY -= step; clampCam(); return;
@@ -355,10 +539,11 @@ G.Editor = (function () {
       case 'KeyP': playtest(ev.shift); return;
       case 'KeyX': E.brush = ' '; return;   // the eraser (the palette shows it as an x)
       case 'KeyZ': zoomFitToggle(); return;
-      case 'KeyH': E.help = true; return;
+      case 'KeyH': E.help = 1; return;
       case 'KeyE': exportJson(); return;
       case 'KeyI': importJson(); return;
       case 'KeyC': copyJs(); return;
+      case 'KeyS': copyLink(); return;
       // names are typed into the game's text box (every key goes to it until Enter or Esc)
       case 'KeyR':
         G.UI.ask('Room name:', room().name || '', 40, (n) => {
@@ -380,25 +565,25 @@ G.Editor = (function () {
   }
 
   // ---------- tile groups and the palette row ----------
-  // The bottom row: the eraser, then each group's number with its tiles right after it, a column
-  // between groups (any wider and the brush's name would not fit).
-  const PAL = (function () {
-    const tiles = [{ col: 1, ch: ' ' }], groups = [];
-    let col = 3;
-    G.TILE_GROUPS.forEach((g, gi) => {
-      groups.push({ col, g: gi });
-      col += 1;
-      for (const ch of g.tiles) { tiles.push({ col, ch }); col += 1; }
-      col += 1;
-    });
-    return { tiles, groups, nameCol: col };   // the brush's name goes after the last tile
-  })();
-  const PAL_ROW = CFG.SCREEN_ROWS - 1;
+  // The bottom row: the eraser, the groups' numbers, then the tiles of one group (the open one, or
+  // the brush's) after its name, the brush's name and, for wind, its force: <5>.
+  const PAL_ROW = CFG.SCREEN_ROWS - 1, NAME_COL = 35, FORCE_COL = 46, HELP_COL = COLS - 6;
+  let lastGroup = 0;   // (the eraser is in no group: the last one stays)
+  function palette() {
+    const g = E.pick != null ? E.pick : G.TILE_GROUPS.findIndex(q => q.tiles.includes(E.brush));
+    if (g >= 0) lastGroup = g;
+    const gr = G.TILE_GROUPS[lastGroup], from = 15 + gr.name.length + 1;
+    return {
+      open: lastGroup, name: gr.name, nameCol: 15, end: from + gr.tiles.length * 2,
+      groups: G.TILE_GROUPS.map((q, i) => ({ col: 3 + i * 2, g: i })),
+      tiles: [{ col: 0, ch: ' ' }].concat(gr.tiles.map((ch, i) => ({ col: from + i * 2, ch }))),
+    };
+  }
   // where the open group's list is drawn: a box just above the palette row, by the group's number
   function pickBox() {
     const g = G.TILE_GROUPS[E.pick];
     const w = 10 + Math.max(...g.tiles.map(ch => G.TILES[ch].name.length)), h = g.tiles.length + 2;
-    return { g, w, h, col: G.clamp(PAL.groups[E.pick].col - 1, 0, COLS - w), row: PAL_ROW - h };
+    return { g, w, h, col: 2 + E.pick * 2, row: PAL_ROW - h };
   }
 
   // ---------- mouse ----------
@@ -406,10 +591,14 @@ G.Editor = (function () {
     if (G.Game.scene !== 'editor' || G.UI.modalOpen || G.UI.asking()) return;
     e.preventDefault();
     E.mouse = G.Render.eventPos(e);
-    if (E.help) { E.help = false; return; }
     const col = Math.floor(E.mouse.col), row = Math.floor(E.mouse.row);
+    if (E.help) {   // a click on the other page's name turns to it, any other closes the help
+      const p = row === 0 ? HELP_TABS.findIndex(t => col >= t.col && col < t.col + t.text.length) + 1 : 0;
+      E.help = p === E.help ? 0 : p;
+      return;
+    }
     // an open group: a click on one of its tiles picks it; any other click closes it
-    const open = E.pick;
+    const open = E.pick, pal = palette();
     if (open != null) {
       const b = pickBox(), i = row - b.row - 1;
       E.pick = null;
@@ -417,10 +606,11 @@ G.Editor = (function () {
       if (row !== PAL_ROW) return;
     }
     if (row === PAL_ROW) {
-      const t = PAL.tiles.find(p => p.col === col), gr = PAL.groups.find(p => p.col === col);
+      const t = pal.tiles.find(p => p.col === col), gr = pal.groups.find(p => p.col === col);
       if (t) E.brush = t.ch;
       else if (gr) E.pick = open === gr.g ? null : gr.g;
-      else if (col >= COLS - 6) E.help = true;
+      else if (isWind(E.brush) && Math.abs(col - FORCE_COL - 1) <= 2) E.force = G.clamp(E.force + Math.sign(col - FORCE_COL - 1), 1, 9);
+      else if (col >= HELP_COL) E.help = 1;
       return;
     }
     // middle drag, or Space held + left drag: move the view
@@ -430,11 +620,17 @@ G.Editor = (function () {
     }
     const c = mouseCell();
     if (!c) return;
-    const ch = e.button === 2 ? ' ' : E.brush;
-    if (e.shiftKey) { E.drag = { mode: 'rect', start: c, ch }; return; }
+    if (e.button === 2 && inHand()) { E.hand = null; return; }
+    const ch = e.button === 2 ? ' ' : E.brush, n = brushNum(ch);
+    if (ch === 'O') {   // placed or linked by a click, never painted
+      clickPortal(c);
+      if (E.hand) E.drag = { mode: 'link' };
+      return;
+    }
+    if (e.shiftKey) { E.drag = { mode: 'rect', start: c, ch, n }; return; }
     pushUndo();
-    setCell(c.cx, c.cy, ch);
-    E.drag = ch === '@' ? { mode: 'none' } : { mode: 'paint', last: c, ch };   // (one spawn per room: placed, not painted)
+    setCell(c.cx, c.cy, ch, n);
+    E.drag = ch === '@' ? { mode: 'none' } : { mode: 'paint', last: c, ch, n };   // (one spawn per room: placed, not painted)
   }
   function onMouseMove(e) {
     if (G.Game.scene !== 'editor') return;
@@ -447,7 +643,7 @@ G.Editor = (function () {
       clampCam();
     } else if (d.mode === 'paint') {
       const c = mouseCell();
-      if (c) { line(d.last.cx, d.last.cy, c.cx, c.cy, d.ch); d.last = c; }
+      if (c) { line(d.last.cx, d.last.cy, c.cx, c.cy, d.ch, d.n); d.last = c; }
     }
   }
   function onMouseUp() {
@@ -458,8 +654,12 @@ G.Editor = (function () {
     if (d.mode === 'rect') {
       const c = mouseCell() || d.start;
       pushUndo();
-      fillRect(d.start, c, d.ch);
+      fillRect(d.start, c, d.ch, d.n);
       save();
+    } else if (d.mode === 'link') {
+      // dragged from one portal to another: linked too
+      const c = mouseCell(), h = inHand();
+      if (h && c && E.grid[c.cy][c.cx] === 'O' && !(c.cx === h.cx && c.cy === h.cy)) { E.hand = null; linkHand(h, c); }
     } else if (d.mode === 'paint' || d.mode === 'none') {
       save();
     }
@@ -488,19 +688,76 @@ G.Editor = (function () {
   });
 
   // ---------- drawing ----------
-  // how a brush looks in the palette and under the mouse (the eraser is an x)
+  // how a brush looks in the palette (the eraser is an x)
   function brushLook(ch) {
-    return ch === ' ' ? ['x', K.textDim] : [G.TILES[ch].glyph || ch, G.TILES[ch].color];
+    return ch === ' ' ? ['x', K.textDim] : [G.TILES[ch].glyph || ch, isWind(ch) && ch === E.brush ? R().windColor(E.force) : G.TILES[ch].color];
+  }
+  // the color of the link that a click with the portal brush at c would make
+  function nextLinkColor(c, all) {
+    const h = inHand();
+    return G.portalColor(h && E.nums[h.cy][h.cx] ? E.nums[h.cy][h.cx] : h || alone(c, all) ? freeLink(all) : 0);
+  }
+  const cellMid = (cx, cy) => R().editorCellPx(cx + 0.5, cy + 0.5, E.camX, E.camY, E.zoom);
+  // a thin dotted line between two points on the canvas
+  function dots(a, b, color) {
+    const g = R().ctx, s = Math.max(2, Math.round(R().cw / 7));
+    g.save();
+    g.strokeStyle = color; g.lineWidth = s; g.globalAlpha = 0.75;
+    g.setLineDash([s, s * 3]);
+    g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke();
+    g.restore();
+  }
+  // a frame around a portal
+  function frame(p, color) {
+    const r = R(), [px, py] = r.editorCellPx(p.cx, p.cy, E.camX, E.camY, E.zoom), s = Math.max(2, Math.round(r.cw / 8));
+    r.ctx.strokeStyle = color; r.ctx.lineWidth = s;
+    r.ctx.strokeRect(Math.round(px) - s, Math.round(py) - s, Math.round(r.cw * E.zoom) + 2 * s, Math.round(r.ch * E.zoom) + 2 * s);
+  }
+  // What the numbers mean, on the map: lines between linked portals (with the portal brush all of
+  // them, otherwise the one under the mouse), the force of each area of wind (with a wind brush all
+  // of them, otherwise the ones that aren't normal). c: the cell under the mouse, all: the portals.
+  function drawNums(c, all) {
+    const r = R(), z = E.zoom, h = inHand(), over = c && E.grid[c.cy][c.cx] === 'O' ? E.nums[c.cy][c.cx] : 0, first = {};
+    for (const p of all) {
+      if (!p.n || (E.brush !== 'O' && p.n !== over)) continue;
+      if (first[p.n]) dots(cellMid(first[p.n].cx, first[p.n].cy), cellMid(p.cx, p.cy), G.portalColor(p.n)); else first[p.n] = p;
+    }
+    if (h) {
+      const col = c ? nextLinkColor(c, all) : G.portalColor(E.nums[h.cy][h.cx]);
+      frame(h, col);
+      if (mouseOnMap()) dots(cellMid(h.cx, h.cy), [E.mouse.col * r.cw, E.mouse.row * r.ch], col);
+    }
+    if (c && E.brush === 'O' && E.grid[c.cy][c.cx] === 'O') frame(c, h ? nextLinkColor(c, all) : K.text);
+    const s = Math.max(z, 0.6), wide = r.cw * s, high = r.ch * s;   // (zoomed far out the numbers stay readable)
+    for (const a of windAreas()) {
+      if (isWind(E.brush) ? a.size * z * z < 1 : a.n === WIND || a.size * z * z < 3) continue;   // (not on areas it would cover)
+      const [mx, my] = cellMid(a.cx, a.cy);
+      r.ctx.fillStyle = K.bg;
+      r.ctx.fillRect(Math.round(mx - wide / 2), Math.round(my - high / 2), Math.round(wide), Math.round(high));
+      r.glyphAt(String(a.n), K.text, mx - wide / 2, my - high / 2, s);
+    }
+  }
+  // the problems of the room (worked out again when the map changes, but not in the middle of a stroke)
+  let checked = { ver: -1, v: null };
+  function problems() {
+    if (checked.ver !== E.ver && !(checked.v && checked.grid === E.grid && E.drag && E.drag.mode === 'paint')) {
+      const nums = G.Level.writeNums(E.grid, (x, y) => (E.grid[y][x] === 'O' ? E.nums[y][x] : 0));
+      checked = { ver: E.ver, grid: E.grid, v: G.Level.validateRoom({ map: E.grid.map(x => x.join('')), nums }, 'room') };
+    }
+    return checked.v;
   }
   function draw() {
+    if (E.help) { drawHelp(); return; }
     const r = R(), z = E.zoom;
-    r.drawEditorGrid(E.grid, E.camX, E.camY, z, E.ver);
+    r.drawEditorGrid(E.grid, E.camX, E.camY, z, E.ver, E.nums);
     // overlay: rectangle preview / hover, at the same zoom as the map
     const c = mouseCell();
     const zw = r.cw * z, zh = r.ch * z, letters = z >= r.BLOCK_MAP_BELOW;
+    const all = portals();
     const drawCellOverlay = (cx, cy, ch, alpha) => {
       const [px, py] = r.editorCellPx(cx, cy, E.camX, E.camY, z);
       const look = ch !== ' ' ? brushLook(ch) : ['x', K.error];
+      if (ch === 'O') look[1] = nextLinkColor({ cx, cy }, all);
       const a = ch !== ' ' ? alpha : alpha * 0.6;
       r.ctx.fillStyle = K.editorHover;
       r.ctx.fillRect(Math.round(px), Math.round(py), Math.round(zw), Math.round(zh));
@@ -511,53 +768,63 @@ G.Editor = (function () {
       r.ctx.globalAlpha = 1;
     };
     r.clipView();
+    drawNums(c, all);
     if (E.drag && E.drag.mode === 'rect' && c) {
       // (only the cells that are on screen)
       const a = E.drag.start;
       const vx0 = Math.floor(E.camX), vx1 = Math.ceil(E.camX + COLS / z), vy0 = Math.floor(E.camY), vy1 = Math.ceil(E.camY + VROWS / z);
       for (let y = Math.max(vy0, Math.min(a.cy, c.cy)); y <= Math.min(vy1, Math.max(a.cy, c.cy)); y++)
         for (let x = Math.max(vx0, Math.min(a.cx, c.cx)); x <= Math.min(vx1, Math.max(a.cx, c.cx)); x++) drawCellOverlay(x, y, E.drag.ch, 0.6);
-    } else if (c && !E.help) {
+    } else if (c && !(E.brush === 'O' && E.grid[c.cy][c.cx] === 'O')) {
       drawCellOverlay(c.cx, c.cy, E.brush, 0.6);
     }
     r.ctx.restore();
 
-    // status row
-    const v = G.Level.validateRoom({ map: E.grid.map(x => x.join('')) }, 'room');
-    let status = 'EDIT ' + E.level.name + ' | room ' + (E.ri + 1) + '/' + E.level.rooms.length +
-      (room().name ? ' ' + room().name : '') + ' | ' + roomW() + 'x' + roomH();
-    if (room().bottomExit) status += ' | bottom exit';
-    if (c) status += ' | ' + c.cx + ',' + c.cy;
-    if (E.msgT > 0) r.text(0, 0, E.msg.slice(0, COLS), E.msgErr ? K.error : K.warn);
-    else {
-      r.text(0, 0, status.slice(0, COLS), K.textDim);
-      const problem = v.errors[0] || v.warnings[0];
-      if (problem) {
-        const e = '! ' + problem.replace(/^room: /, '');
-        r.textRight(COLS, 0, e.slice(0, 24), v.errors.length ? K.error : K.warn);
-      }
-    }
-    // zoom, in the map's bottom-right corner (when it isn't 100%)
-    if (Math.abs(z - 1) > 1e-6) {
-      const zt = ' zoom ' + Math.round(z * 100) + '% ';
-      r.fillCells(COLS - zt.length, VTOP + VROWS - 1, zt.length, 1, G.bgA(0.85));
-      r.textRight(COLS, VTOP + VROWS - 1, zt, K.textDim);
-    }
-
-    // palette row
-    const pr = PAL_ROW;
-    r.fillCells(0, pr, COLS, 1, '#10131a');
-    for (const t of PAL.tiles) {
-      if (t.ch === E.brush) r.fillCells(t.col, pr, 1, 1, K.paletteSel);
-      const look = brushLook(t.ch);
-      r.glyphPx(look[0], look[1], t.col * r.cw, pr * r.ch);
-    }
-    for (const g of PAL.groups) r.text(g.col, pr, String(g.g + 1), E.pick === g.g ? K.accent : K.textDim);
-    r.text(PAL.nameCol, pr, G.TILES[E.brush].name.slice(0, 12), K.text);
-    r.textRight(COLS, pr, 'H help', K.accent);
+    drawTop(c);
+    drawPalette();
     if (E.pick != null) drawPick();
+  }
 
-    if (E.help) drawHelp();
+  const cut = (s, n) => (s.length > n ? s.slice(0, Math.max(0, n - 2)) + '..' : s);
+  // The top row: a message, or the level and the room on the left, on the right what's wrong with
+  // the room, or the cell under the mouse, the room's size and the zoom (when it isn't 100%).
+  function drawTop(c) {
+    const r = R();
+    if (E.msgT > 0) { r.text(0, 0, cut(E.msg, COLS), E.msgErr ? K.error : K.warn); return; }
+    if (inHand()) { r.text(0, 0, 'Click a portal to link it, or an empty cell. Esc: stop', K.accent); return; }
+    const v = problems(), problem = v.errors[0] || v.warnings[0], zoom = Math.abs(E.zoom - 1) > 1e-6 ? '  ' + Math.round(E.zoom * 100) + '%' : '';
+    const pos = (c ? c.cx + ',' + c.cy : '') + (problem ? zoom : '');
+    const right = problem ? '! ' + cut(problem.replace(/^room: /, ''), 30) : roomW() + 'x' + roomH() + zoom;
+    r.textRight(COLS, 0, right, problem ? (v.errors.length ? K.error : K.warn) : K.textDim);
+    r.textRight(COLS - right.length - 2, 0, pos, K.textDim);
+    // (7: the longest position, so nothing jumps when the mouse leaves the map; the level's name only if there's room)
+    const free = COLS - right.length - (problem ? zoom.length : 0) - 11, name = E.ri + 1 + '/' + E.level.rooms.length + ' ' + (room().name || '') + (room().bottomExit ? ', open bottom' : '');
+    const space = free - Math.min(name.length, 12) - 2, lv = space < 8 ? '' : cut(E.level.name, Math.max(8, free - name.length - 2)) + '  ';
+    r.text(0, 0, lv, K.textDim);
+    r.text(lv.length, 0, cut(name, free - lv.length), K.text);
+  }
+
+  function drawPalette() {
+    const r = R(), y = PAL_ROW, p = palette(), on = Math.floor(E.mouse.row) === y ? Math.floor(E.mouse.col) : -1;
+    r.fillCells(0, y, COLS, 1, '#10131a');
+    r.fillCells(3 + p.open * 2 - 0.5, y, 2, 1, '#2a3242');   // the open group's number, and its tiles
+    r.fillCells(p.nameCol - 0.5, y, p.end - p.nameCol, 1, '#1a202c');
+    for (const g of p.groups) r.text(g.col, y, String(g.g + 1), g.g === p.open ? K.accent : K.textDim);
+    r.text(p.nameCol, y, p.name, K.textDim);
+    for (const t of p.tiles) {
+      if (t.ch === E.brush) r.fillCells(t.col - 0.5, y, 2, 1, K.paletteSel);
+      const look = brushLook(t.ch);
+      r.glyphPx(look[0], look[1], t.col * r.cw, y * r.ch);
+    }
+    // the brush's name; with the mouse on another tile or group, that one's
+    const t = p.tiles.find(q => q.col === on), g = p.groups.find(q => q.col === on);
+    r.text(NAME_COL, y, t ? G.TILES[t.ch].name : g ? G.TILE_GROUPS[g.g].name : G.TILES[E.brush].name, (t && t.ch !== E.brush) || g ? K.accent : K.text);
+    if (isWind(E.brush) && !g && (!t || t.ch === E.brush)) {
+      r.text(FORCE_COL, y, '<', E.force > 1 ? K.accent : K.textDim);
+      r.text(FORCE_COL + 1, y, String(E.force), K.text);
+      r.text(FORCE_COL + 2, y, '>', E.force < 9 ? K.accent : K.textDim);
+    }
+    r.textRight(COLS, y, 'H help', K.accent);
   }
 
   // The open tile group: its tiles numbered, the brush in use highlighted.
@@ -576,44 +843,44 @@ G.Editor = (function () {
     });
   }
 
-  // The help page (H): four groups in two columns, keys on the left of each column.
-  // Each group is [title, [key, what it does]...].
+  // The help (H): two pages of [group, [key, what it does]...], one entry a row.
   const HELP = [
-    [['DRAW', [
-      ['left drag', 'paint'], ['right drag', 'erase'], ['shift+drag', 'fill a box'],
-      ['1-5', 'tile groups'], ['# % ^ ...', 'type a tile'], ['X', 'eraser'],
-    ]], ['VIEW', [
-      ['wheel', 'zoom in / out'], ['Z', 'fit room/100%'], ['arrows', 'move the view'],
-      ['shift+arrow', 'move faster'], ['space+drag', 'move the view'], ['middle drag', 'move the view'],
+    [['draw', [
+      ['left drag', 'paint'], ['right drag', 'erase (X: the eraser)'], ['shift + drag', 'fill a box'],
+      ['1 - 6', 'a group of tiles, then its tile'], ['# % ^ ...', 'or type the tile'], ['ctrl + Z / Y', 'undo / redo'],
+    ]], ['play', [
+      ['P', 'from the @'], ['shift + P', 'from the mouse'],
+    ]], ['view', [
+      ['wheel', 'zoom'], ['Z', 'whole room / 100%'], ['arrows', 'move (shift: faster)'], ['space + drag', 'move (or middle drag)'],
+    ]], ['portal', [
+      ['click twice', 'two new ones, linked'], ['click on one', 'take it, then click another'],
+    ]], ['wind', [
+      [', and .', 'weaker / stronger'], ['at the mouse', 'only the wind it points at'],
     ]]],
-    [['ROOMS', [
-      ['[ ]', 'prev / next'], ['{ }', 'move room'], ['N', 'new room'], ['D', 'duplicate'],
-      ['Del twice', 'delete room'], ['R', 'rename room'], ['B', 'bottom exit'], ['ctrl+arrow', 'resize room'],
-    ]], ['LEVEL', [
-      ['P', 'play from @'], ['shift+P', 'play at mouse'], ['L', 'rename level'], ['E / I', 'export/import'],
-      ['C', 'copy as JS'], ['ctrl+Z / Y', 'undo / redo'], ['Esc', 'back to list'],
+    [['room', [
+      ['[ and ]', 'the one before / after'], ['{ and }', 'move this room'], ['N', 'new'], ['D', 'duplicate'], ['Del twice', 'delete'],
+      ['R', 'rename'], ['B', 'open bottom: a way out, no death'], ['ctrl + arrow', 'size, at the right or bottom'], ['+ shift', 'size, at the left or top'],
+    ]], ['level', [
+      ['L', 'rename'], ['S', 'copy a link for your friends'], ['E / I', 'export / import a file'], ['C', 'copy as JS'], ['Esc', 'back to the list'],
     ]]],
   ];
-  const HELP_NOTES = [
-    'ctrl+shift+arrows resize at the left or top edge.',
-    'Exits: left, right, top edge. Bottom kills unless B.',
-  ];
+  const HELP_TABS = [{ col: 3, text: ' draw and play ' }, { col: 20, text: ' rooms and level ' }];
   function drawHelp() {
     const r = R();
     r.box(0, 0, COLS, CFG.SCREEN_ROWS);
-    r.caption(0, ' LEVEL EDITOR HELP ');
-    const COL = [[2, 11], [28, 12]];   // each column: where it starts, how wide its keys are
+    HELP_TABS.forEach((t, i) => {
+      const on = E.help === i + 1;
+      r.fillCells(t.col, 0, t.text.length, 1, on ? K.paletteSel : K.bg);
+      r.text(t.col, 0, t.text, on ? K.accent : K.textDim);
+    });
     let row = 2;
-    for (const band of HELP) {
-      band.forEach(([name, keys], i) => {
-        const [x, kw] = COL[i];
-        r.text(x, row, name, K.warn);
-        keys.forEach(([k, what], j) => { r.text(x, row + 1 + j, k, K.accent); r.text(x + kw, row + 1 + j, what, K.text); });
-      });
-      row += 2 + Math.max(...band.map(g => g[1].length));
+    for (const [name, keys] of HELP[E.help - 1]) {
+      r.text(2, row, name, K.warn);
+      for (const [k, what] of keys) { r.text(9, row, k, K.accent); r.text(22, row, what, K.text); row++; }
+      if (E.help === 2 || name !== 'portal') row++;
     }
-    HELP_NOTES.forEach((l, i) => r.text(2, row + i, l, K.textDim));
-    r.textCenter(CFG.SCREEN_ROWS - 2, 'any key or click: close', K.textDim);
+    if (E.help === 2) r.text(2, row, 'Ways out: gaps in the left, right and top edge.', K.textDim);
+    r.textCenter(CFG.SCREEN_ROWS - 2, (E.help === 1 ? 'right arrow: rooms and level' : 'left arrow: draw and play') + '   any key: close', K.textDim);
   }
 
   return {

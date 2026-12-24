@@ -102,6 +102,16 @@ G.CFG = {
     MOVER_WAIT: 0.25,      // their stop at each end of the track
     LIFT_TIME: 0.1,        // a jump this soon after riding one still gets its speed
     SWITCH_FLASH: 0.12,    // switch blocks light up this long when they swap (look only)
+    // The text blocks (portals O, wind u { }, cursor blocks c C):
+    PORTAL_SLIDE: 6,       // a wall where you come out of a portal: up to this many units beside it
+    WIND_FORCE: 5,         // wind has a force from 1 to 9; the speeds here are those of this one, the others in proportion
+    WIND_UP: 80,           // rising in wind, units a second (8 = one cell; you run at 90)
+    WIND_LIFT: 500,        // how quickly it gets you to that speed (units/s per second)...
+    WIND_CATCH: 1200,      // ...and how quickly it stops a fall into it (more than WIND_LIFT, so you settle on top)
+    WIND_HOVER: 3,         // it reaches this far above its top cell: you float there
+    WIND_SIDE: 55,         // wind to a side carries you this fast, running and all
+    CURSOR_TIME: 1.3,      // cursor blocks: solid this long, then open this long
+    CURSOR_WARN: 0.35,     // the last part of each: they flicker (look only)
   },
 
   // The dash / grab-jump counter in its 'above you' spot: how long it shows after a dash or a grab
@@ -130,6 +140,10 @@ G.CFG = {
     moverTrack: '#2a6b5d',     // ...and the dotted line they run on
     switchA: '#4f9cff',        // switch blocks
     switchB: '#b6e655',
+    // each pair of portals its own (G.portalColor; after the last one they are made up)
+    portals: ['#f27bff', '#7fb2ff', '#ffab6b', '#5fd97a', '#ffe98a', '#9a6bff', '#b9e02f', '#ffc4e1', '#4f74ff', '#a9743c', '#f4f6fb', '#3fae9a'],
+    wind: '#a9c4dc',
+    cursor: '#f1f4fb',         // cursor blocks
     signText: '#b9c4da',       // text written in a room (level 10's explanations)
     player: '#5ff1ff',
     playerNoDash: '#8a6cc9',
@@ -203,6 +217,7 @@ G.DEFAULT_SETTINGS = {
   spawnFx: 'plain',   // 'spawn', 'dust')
   dustFx: 'puff',
   ghost: 'best',      // Options > Ghost: a G.GHOSTS value (js/ghost.js)
+  roomTimes: 'best',  // Options > Room times: a G.ROOM_TIMES value (js/splits.js)
   speed: 1,           // game speed assist: 0.5 .. 1
   infStamina: false,
   airDashes: 1,       // 1, 2, or 0 = infinite
@@ -214,6 +229,7 @@ G.DEFAULT_SETTINGS = {
 };
 G.FONTS = ['plain', 'block'];   // Options > Font
 G.GHOSTS = { best: 'on', off: 'off' };   // Options > Ghost, and the names there
+G.ROOM_TIMES = { off: 'off', best: 'best run', gold: 'gold' };   // Options > Room times: what the +/- compares with
 // Options > Counter position: where the dash / grab-jump counter shows, and its name there
 G.COUNTER_SPOTS = { tl: 'top left', tr: 'top right', bl: 'bottom left', br: 'bottom right', above: 'above you' };
 
@@ -222,6 +238,21 @@ G.approach = (v, t, d) => (v < t ? Math.min(v + d, t) : Math.max(v - d, t));
 G.lerp = (a, b, t) => a + (b - a) * t;
 // a tired @ (low stamina) flashes red: true in the red half of each 0.2 s (t: the player's clock)
 G.tiredFlash = (t) => Math.floor(t * 10) % 2 === 0;
+// the color of the portals linked by number n (0: not linked). After the ones in the list: made up, never the
+// red of danger. One that is almost your own color gets darker (or lighter, if it's dark): you stand out
+G.portalColor = (n) => {
+  const K = G.CFG.COLORS, list = K.portals;
+  if (!(n > 0)) return K.textDim;
+  let c = list[n - 1];
+  if (!c) {
+    const hue = 25 + (n * 137.508) % 310, l = n % 2 ? 0.78 : 0.66, a = 0.75 * Math.min(l, 1 - l);
+    const part = (k) => { const q = (k + hue / 30) % 12; return Math.round(255 * (l - a * Math.max(-1, Math.min(q - 3, 9 - q, 1)))).toString(16).padStart(2, '0'); };
+    c = '#' + part(0) + part(8) + part(4);
+  }
+  const me = K.accent, off = (i) => parseInt(c.slice(i, i + 2), 16) - parseInt(me.slice(i, i + 2), 16);
+  if (Math.hypot(off(1), off(3), off(5)) > 55) return c;
+  return G.mixColor(c, G.luminance(c) > 0.2 ? K.bg : '#ffffff', 0.4);
+};
 G.hash2 = (x, y) => {
   let h = (x * 374761393 + y * 668265263) | 0;
   h = Math.imul(h ^ (h >>> 13), 1274126177);
