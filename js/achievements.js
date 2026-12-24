@@ -28,7 +28,7 @@ const NODASH_LEVEL = 8;   // (checked with the solver: every room of it works wi
 //      c.worn(), c.slots  how many cosmetic slots have something other than their default; how many there are
 //      c.daily, c.climb, c.party, c.seasons, c.medals   the modes' own summaries ({} while there is
 //        none): G.Daily.summary(), G.Climb..., G.Party..., G.Seasons..., G.Medals.counts()
-//      c.games, c.patch, c.boss   the same for G.Games ({ played, wins }), G.Patch ({ best, bestDay, runs,
+//      c.games, c.patch, c.boss   the same for G.Games ({ played, wins }), G.Patch ({ best, bestDay, all, runs,
 //        bugs }) and G.Boss ({ backspace, pen, null }: true once beaten without assists)
 //      c.run              null unless something in a run caused this check (never in the editor):
 //        { index (the main level, 0-19, or -1), clean (no assists, started in room 1), finished,
@@ -160,8 +160,10 @@ G.ACHIEVEMENTS = (function () {
     reach('bossnull', 'Not Null', 'Beat the boss Null without assists.', (c) => (c.boss.null === true ? 1 : 0), 1),
     { id: 'bossclean', name: 'Boss Material', desc: 'Beat any boss without its checkpoint.', stars: 3,
       check: (c) => deathless(c) && bossLevel() && !G.Play.state.checkpoint },   // (a death without one starts a new run: 0 deaths)
-    reach('patch10', 'Patched Up', 'Clear 10 rooms in one patch run.', (c) => c.patch.best, 10, { stars: 2 }),
-    reach('patch20', 'Stable Build', 'Clear 20 rooms in one patch run.', (c) => c.patch.best, 20, { stars: 3 }),
+    // (2.0 had 'patch10' and 'patch20' here: never use those ids again)
+    reach('patch25', 'Stable Build', 'Clear 25 rooms in one patch run.', (c) => c.patch.best, 25, { stars: 3 }),
+    { id: 'patchall', name: 'Fully Patched', desc: 'Clear every room in one random patch run.',
+      check: (c) => num(c.patch.all) > 0 && num(c.patch.best) >= c.patch.all, count: (c) => upTo(num(c.patch.best), num(c.patch.all)) },
     reach('bugs5', "It's a Feature", 'Survive 5 bugs in patch runs.', (c) => c.patch.bugs, 5),
     reach('games1', 'Player Two', 'Play a party game with other players.', (c) => c.games.played, 1, { stars: 1 }),
     reach('gameswin', 'Good Game', 'Win a party game.', (c) => c.games.wins, 1, { stars: 2 }),

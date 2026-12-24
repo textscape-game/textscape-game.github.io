@@ -602,6 +602,24 @@ G.COSMETICS = (function () {
         }
         for (let i = 0; i < 6; i++) fx.add(mini(0.8, after({ x: x + (i - 2.5) * 5, y: y + 5, vx: (i - 2.5) * 5, color: col.primary }, 0.45, 0.5, ['_', '_', '.'])));   // the puddle
       } },
+    { id: 'reboot', slot: 'death', name: 'Full Reboot', desc: 'Every room went into this one.', unlock: 'patchall',
+      // Blocks from the rooms fly out, hang there, and all snap back to where you were.
+      burst(fx, x, y, col) {
+        const C = G.CFG.COLORS, HANG = 0.306, BACK = 0.204, STOP = 18, RUSH = 14;   // (seconds; a bit over 18 and 30 steps)
+        const blocks = [['#', C.wall], ['%', C.crumble], ['&', C.switchA], ['=', C.mover], ['O', C.portals[0]], ['8', C.switchB], ['I', C.cursor],
+          ['#', C.wall], ['~', C.wind], ['O', C.portals[1]], ['%', C.crumble], ['=', C.mover], ['&', C.switchA], ['I', C.cursor]];
+        // how far a speed of 1 gets in its steps, so that they stop exactly there
+        const reach = (drag, time) => { let v = 1, far = 0; for (let n = Math.floor(time / G.CFG.DT); n > 0; n--) { v *= Math.exp(-drag * G.CFG.DT); far += v * G.CFG.DT; } return far; };
+        // (drag below 0 speeds a particle up: it hardly moves while it waits, then rushes in)
+        const out = reach(STOP, HANG), back = reach(-RUSH, HANG + BACK);
+        blocks.forEach(([ch, color], i) => {
+          const a = ((i + 0.5) / blocks.length) * TAU, r = i % 2 ? 40 : 27, dx = Math.cos(a) * r, dy = Math.sin(a) * r * FLAT;
+          fx.add({ x, y, vx: dx / out, vy: dy / out, drag: STOP, life: HANG, fade: false, ch, color });
+          fx.add(after({ x: x + dx, y: y + dy, vx: -dx / back, vy: -dy / back, drag: -RUSH, fade: false, color }, HANG, BACK, [ch, ch, ch, ch]));
+        });
+        fx.add(after({ x, y, color: col.look, fade: false, sx: 1.3, sy: 1.3 }, HANG + BACK, 0.2, ['@', '@', '@', '.']));
+        ring(fx, x, y, 10, 60, after({ drag: 2, color: col.look }, HANG + BACK, 0.25, ['=', '-', '.']), 0.5);
+      } },
     { id: 'balloons', slot: 'death', name: 'Balloons', desc: 'The party goes on without you.', unlock: 'games10',
       burst(fx, x, y, col) {
         const colors = ['#ff7fb5', '#ffd84d', col.look, '#c39bff', '#8fe388'];

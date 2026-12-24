@@ -1,11 +1,12 @@
 'use strict';
 // The patch run: random rooms of the main levels, one after the other and getting harder, with 3 lives.
 // After every room you pick 1 of 3 patches (upgrades); every fifth room offers a bug (a curse for a few
-// rooms) for one patch more. The score is the number of rooms cleared.
-//   G.Patch.make(seed)        { rooms: [{ lv, room, flip }], level }: the same seed gives the same rooms
+// rooms) for one patch more. The score is the number of rooms cleared. A random run has every room once,
+// the run of the day some of them; whoever clears them all has won.
+//   G.Patch.make(seed, day)   { rooms: [{ lv, room, flip }], level }: the same seed gives the same rooms
 //   G.Patch.offer(seed, i, n) all patches in the order they are offered after room i (n: 1 = the extra one)
 //   G.Patch.start(o)          starts a run: { kind: 'random' | 'day', seed }
-//   G.Patch.summary()         { best, bestDay, runs, bugs }
+//   G.Patch.summary()         { best, bestDay, runs, bugs, all }   (all: how many rooms there are)
 // The patches never touch the player's code or G.Settings: they are the mode's own settings, its guard
 // (see js/game.js) and small changes to the player's speed after a step.
 G.Patch = (function () {
@@ -18,8 +19,8 @@ G.Patch = (function () {
     EASY: 8, MID: 5, BREATHER: 2,
     FIRST: 6.5,            // the first room: at most this many of the test player's seconds
     LONG: 10,              // rooms longer than this come late
-    LAPS: 4,               // how often all rooms can come...
-    LAP_SPEED: 0.08,       // ...and each time the game is this much faster
+    // the run of the day: so many rooms, the first DAY_EASY of levels 1-9, the others of all of 11-20
+    DAY_ROOMS: 25, DAY_EASY: 8,
     // the choice (seconds)
     CARDS: 3,
     LOCK: 0.35,            // nothing can be chosen this long after the cards show
@@ -40,7 +41,8 @@ G.Patch = (function () {
     WAIT: 0.4,             // jump and Enter do nothing for this long, so a last jump can't restart
     KEEP_DAYS: 30,         // days of the run of the day that are remembered
   };
-  const MILES = { 10: '10 rooms! That is a good run.', 20: '20 rooms! Few get this far.', 30: '30 rooms! What a build.', 40: '40 rooms! Is this still you playing?' };
+  const MILES = { 10: '10 rooms! That is a good run.', 20: '20 rooms! Few get this far.', 30: '30 rooms! What a build.', 40: '40 rooms! Is this still you playing?', 50: '50 rooms! Almost all of them.' };
+  const DAY_MILES = { 10: '10 rooms! That is a good run.', 20: '20 rooms! Almost there.' };
 
   // The patches. text: its card (words of at most 11 letters), more: a line under the cards, max: how
   // often it can be taken, code: in the bottom line, art: 3 rows of 9.
@@ -92,22 +94,22 @@ G.Patch = (function () {
     }));
     return rooms;
   }
-  // One lap: every room once. Levels 1-6, then 7-9, then 11-20 with the easier rooms left over in between.
-  function lapOf(seed, lap) {
-    const r = G.rng('patch rooms ' + seed + ' ' + lap), byLevel = (a, b) => a.lv - b.lv;
+  // Every room once. Levels 1-6, then 7-9, then 11-20 with the easier rooms left over in between (the last
+  // room is one of the hard ones).
+  function order(seed) {
+    const r = G.rng('patch rooms ' + seed), byLevel = (a, b) => a.lv - b.lv;
     const all = shuffle(pool(), r), group = (a, b) => all.filter(q => q.lv >= a && q.lv < b).sort((x, y) => (x.secs > T.LONG) - (y.secs > T.LONG));
     const easy = group(0, 6), mid = group(6, 10), hard = group(10, 99).map(q => [q, q.lv + r() * 2.5]).sort((a, b) => a[1] - b[1]).map(a => a[0]);
     const one = Math.max(0, easy.findIndex(q => q.lv < 3 && q.secs <= T.FIRST));
-    const first = easy.splice(one, 1), breaths = Math.floor(hard.length / T.BREATHER);
+    const first = easy.splice(one, 1), breaths = Math.floor((hard.length - 1) / T.BREATHER);
     const a = easy.splice(0, T.EASY - 1), b = mid.splice(0, T.MID);
     const rest = shuffle(easy.concat(mid), r).sort((x, y) => (x.secs > T.LONG) - (y.secs > T.LONG));
     while (rest.length > breaths) { const q = rest.shift(); (q.lv < 6 ? a : b).push(q); }
     const out = first.concat(a.sort(byLevel), b.sort(byLevel));
-    hard.forEach((q, i) => { out.push(q); if ((i + 1) % T.BREATHER === 0 && rest.length) out.push(rest.shift()); });
-    // (mirrored or not: the other way round on the next lap)
+    hard.forEach((q, i) => { out.push(q); if ((i + 1) % T.BREATHER === 0 && i < hard.length - 1 && rest.length) out.push(rest.shift()); });
     return out.map((q) => ({
       lv: q.lv, room: q.room,
-      flip: G.Levels.canMirror(G.TEST_LEVELS[q.lv], q.room) && (G.rng('patch flip ' + seed + ' ' + q.lv + ' ' + q.room)() < 0.4) !== (lap % 2 > 0),
+      flip: G.Levels.canMirror(G.TEST_LEVELS[q.lv], q.room) && G.rng('patch flip ' + seed + ' ' + q.lv + ' ' + q.room)() < 0.4,
     }));
   }
   const bares = {};   // (rooms without collectibles and hints, made once)
@@ -115,10 +117,15 @@ G.Patch = (function () {
     const k = q.lv + ' ' + q.room + ' ' + q.flip;
     return bares[k] || (bares[k] = G.Level.bare(G.TEST_LEVELS[q.lv].rooms[q.room], q.flip));
   }
-  function make(seed) {
-    let list = [];
-    for (let lap = 0; lap < T.LAPS; lap++) list = list.concat(lapOf(String(seed), lap));
-    return { rooms: list, lap: pool().length, level: { name: 'Patch run', rooms: list.map(bareOf) } };
+  // n of a list at even steps, the first and the last among them
+  const thin = (list, n) => (n >= list.length ? list : Array.from({ length: n }, (_, i) => list[Math.round(i * (list.length - 1) / (n - 1))]));
+  function make(seed, day) {
+    let list = order(String(seed));
+    if (day) {
+      const hard = list.findIndex(q => q.lv >= 10);
+      list = thin(list.slice(0, hard), T.DAY_EASY).concat(thin(list.slice(hard), T.DAY_ROOMS - T.DAY_EASY));
+    }
+    return { rooms: list, level: { name: 'Patch run', rooms: list.map(bareOf) } };
   }
 
   // ---------- which patches and bugs ----------
@@ -138,16 +145,18 @@ G.Patch = (function () {
   // ---------- records ----------
   // { best, bestTime, bestDay, runs, bugs, days: { '2026-12-24': { c: rooms, t: seconds } } }
   // (best: the most rooms in any run; bestDay: the most in a run of the day; bugs: taken and survived)
+  // In 2.0 a run of the day could be longer than DAY_ROOMS: cut to that, so it can still be reached.
   const num = (v, max) => (typeof v === 'number' && isFinite(v) && v > 0 ? Math.min(v, max) : 0);
   const roomsOf = (v) => (num(v, 1e9) > 1000 ? 0 : Math.floor(num(v, 1000)));   // (more can't be)
+  const dayRooms = (v) => Math.min(T.DAY_ROOMS, roomsOf(v));
   const timeOf = (v) => num(v, 1e6) || null;
   const better = (c, t, c0, t0) => c > c0 || (c === c0 && c > 0 && t != null && (t0 == null || t < t0));
   const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
   function clean(raw) {
     const r = obj(raw), days = {}, d = obj(r.days), limit = G.today(-1);   // (a day ahead: another time zone)
     const names = Object.keys(d).filter(k => /^\d{4}-\d\d-\d\d$/.test(k) && k <= limit && roomsOf(obj(d[k]).c));
-    for (const k of names.sort().slice(-T.KEEP_DAYS)) days[k] = { c: roomsOf(d[k].c), t: timeOf(d[k].t) };
-    const bestDay = Object.values(days).reduce((m, q) => Math.max(m, q.c), roomsOf(r.bestDay)), best = roomsOf(r.best);
+    for (const k of names.sort().slice(-T.KEEP_DAYS)) days[k] = { c: dayRooms(d[k].c), t: timeOf(d[k].t) };
+    const bestDay = Object.values(days).reduce((m, q) => Math.max(m, q.c), dayRooms(r.bestDay)), best = roomsOf(r.best);
     return {
       best: Math.max(best, bestDay), bestTime: best >= bestDay && best ? timeOf(r.bestTime) : null, bestDay,
       runs: Math.floor(num(r.runs, 1e7)), bugs: Math.floor(num(r.bugs, 1e7)), days,
@@ -166,7 +175,7 @@ G.Patch = (function () {
     return JSON.stringify(rec) !== before;
   }
   G.SaveFile.addRecords('patch', { all, merge, reset: () => save({}) });
-  const summary = () => { const r = all(); return { best: r.best, bestDay: r.bestDay, runs: r.runs, bugs: r.bugs }; };
+  const summary = () => { const r = all(); return { best: r.best, bestDay: r.bestDay, runs: r.runs, bugs: r.bugs, all: pool().length }; };
 
   // ---------- a run (a mode of G.Play, see js/game.js) ----------
   const NAMES = { random: 'Patch run', day: 'Run of the day' };
@@ -178,21 +187,22 @@ G.Patch = (function () {
     o = o || {};
     const kind = NAMES[o.kind] ? o.kind : 'random', date = G.today();
     const seed = kind === 'day' ? date : o.seed != null && o.seed !== '' ? String(o.seed) : newSeed();
-    const run = make(seed), key = 'q:' + seed;
+    const run = make(seed, kind === 'day'), key = 'q:' + seed;
     const m = {
       noProgress: true, leaveLabel: 'End the run', again: 'Retry (uses a life)',
-      kind, seed, run, lives: T.LIVES, cleared: 0, lap: 0, res: null, best: 0, told: false,
+      kind, seed, run, lives: T.LIVES, cleared: 0, res: null, best: 0, told: false,
       held: {},              // id -> how often you took it
       undo: [],              // for each undo: rooms until it's back (0: ready)
       once: {},              // what is left in this room: { wrap, comment, reload }
-      skips: 0, skipKey: '', bug: null, bugs: 0,   // bug: { id, left }; bugs: survived
+      skips: 0, skipped: 0, skipKey: '',   // skips: in hand, skipped: taken in this run
+      bug: null, bugs: 0,    // bug: { id, left }; bugs: survived
       pick: null, queue: [], grace: 0, saved: null,
     };
     const have = (id) => m.held[id] || 0;
-    const can = (id) => (id === 'backup' ? m.lives < T.MAX_LIVES : id === 'skip' ? m.skips < PATCHES.skip.max
+    const can = (id) => (id === 'backup' ? m.lives < T.MAX_LIVES : id === 'skip' ? m.skipped < PATCHES.skip.max   // (else you could skip to the end)
       : id === 'pro' && IDS.every(q => !PATCHES[q].rare || have(q) >= PATCHES[q].max) ? false : have(id) < PATCHES[id].max);
     const bugged = (id) => !!m.bug && m.bug.id === id;
-    m.speed = () => (1 - T.SLOWER * have('slow')) * (bugged('fast') ? T.FASTER : 1) * (1 + T.LAP_SPEED * m.lap);
+    m.speed = () => (1 - T.SLOWER * have('slow')) * (bugged('fast') ? T.FASTER : 1);
 
     // ---- the settings the room runs with ----
     const st = {};
@@ -218,13 +228,13 @@ G.Patch = (function () {
     m.room = (S, i, isNew) => {
       fresh(S);
       if (!isNew || !i) return;
-      m.cleared = i; m.lap = Math.floor(i / run.lap);
+      m.cleared = i;
       m.undo = m.undo.map(n => Math.max(0, n - 1));
       if (m.bug && --m.bug.left <= 0) { m.bug = null; m.bugs++; }
       const n = IDS.filter(can).length;          // (after about 25 rooms you can have every patch: then you just go on)
       m.queue = i % T.BUG_EVERY === 0 && n > 1 ? ['bug', 'patch'] : ['patch'];
       S.hold = Infinity;                       // (until you have chosen)
-      m.head = MILES[i] || (i === run.lap * m.lap ? 'You saw every room. Again, but faster!' : '');
+      m.head = (kind === 'day' ? DAY_MILES : MILES)[i] || '';
       if (!m.head && m.best && i > m.best && !m.told && !S.run.assisted) { m.told = true; m.head = 'A new best!'; }
       next(S, 0);
     };
@@ -253,7 +263,7 @@ G.Patch = (function () {
       }
       m.held[id] = have(id) + 1;
       if (id === 'backup') m.lives++;
-      else if (id === 'skip') m.skips++;
+      else if (id === 'skip') { m.skips++; m.skipped++; }
       else if (id === 'undo') m.undo.push(0);
       S.world.settings = m.settings();   // (the new dash is there when it refills)
       next(S, q.n + 1);
@@ -407,13 +417,17 @@ G.Patch = (function () {
     // The run is over, however it ended: the score is saved, once.
     function end(S, won) {
       if (m.res) return;
-      if (won) m.cleared = run.rooms.length;
-      m.res = { rooms: m.cleared, time: S.run.time, won: !!won, dead: !m.lives, assisted: S.run.assisted, newBest: false, best: m.best, at: S.room ? S.room.name : '' };
+      if (won) {
+        m.cleared = run.rooms.length;
+        if (m.bug && m.bug.left <= 1) m.bugs++;   // (this was its last room)
+      }
+      m.res = { rooms: m.cleared, time: S.run.time, won: !!won, dead: !m.lives, assisted: S.run.assisted, newBest: false, best: m.best, bestTime: null, at: S.room ? S.room.name : '' };
       if (S.run.assisted || (!m.cleared && !S.run.deaths)) return;   // (left before anything happened)
       const r = all(), c = m.cleared, t = S.run.time, days = Object.assign({}, r.days), d = days[date] || { c: 0, t: null }, daily = kind === 'day';
-      const top = better(c, t, r.best, r.bestTime);
+      const top = better(c, t, r.best, r.bestTime), t0 = daily ? d.t : r.bestTime;
       if (daily && better(c, t, d.c, d.t)) days[date] = { c, t };
-      m.res.newBest = c > m.best;
+      m.res.newBest = c > m.best || (!!won && better(c, t, m.best, t0));   // (all of them again: faster)
+      m.res.bestTime = won && !m.res.newBest ? t0 : null;
       save({ best: top ? c : r.best, bestTime: top ? t : r.bestTime, bestDay: daily ? Math.max(c, r.bestDay) : r.bestDay, runs: r.runs + 1, bugs: r.bugs + m.bugs, days });
       G.Cosmetics.check();
     }
@@ -430,7 +444,7 @@ G.Patch = (function () {
       return seen;
     };
     m.hud = (S) => ({
-      left: NAMES[kind] + '  room ' + Math.min(S.roomIndex + 1, run.rooms.length),
+      left: NAMES[kind] + '  room ' + Math.min(S.roomIndex + 1, run.rooms.length) + '/' + run.rooms.length,
       right: '<3 '.repeat(m.lives).trim() + (G.Settings.showTimer ? '  ' + G.fmtTime(m.res ? m.res.time : S.run.time) : ''),
     });
     m.over = (S, R, a) => {
@@ -509,8 +523,9 @@ G.Patch = (function () {
     if (q.rare) mid(row + 7, 'rare', K.gold);
     wrap(q.text, w - 2).forEach((t, i) => mid(row + 9 + i, t, on ? K.text : K.signText));
     const n = m.held[id] || 0;
-    if (n && q.max < 9) mid(row + h - 2, 'have ' + n + '/' + q.max, K.good);
-    if (id === 'skip' && !n) mid(row + h - 2, 'key ' + G.Input.keyName(m.skipKey), K.accent);
+    if (id === 'skip' && m.skipped) mid(row + h - 2, 'had ' + m.skipped + '/' + q.max, K.good);
+    else if (n && q.max < 9) mid(row + h - 2, 'have ' + n + '/' + q.max, K.good);
+    else if (id === 'skip') mid(row + h - 2, 'key ' + G.Input.keyName(m.skipKey), K.accent);
   }
   function drawPick(R, m) {
     const q = m.pick, n = q.cards.length, fade = Math.min(1, q.t / 0.12), ready = q.t >= T.LOCK;
@@ -560,11 +575,12 @@ G.Patch = (function () {
       G.Play.draw();
       const held = wrap(heldText(m) || 'none', 27).slice(0, 6), h = 14 + held.length, top = VT + Math.floor((VH - h) / 2);
       R.box(6, top, W - 12, h);
-      R.titleCenter(top + 1, o.won ? 'YOU CLEARED EVERY ROOM' : 'OUT OF LIVES');
-      R.textCenter(top + 3, o.rooms + (o.rooms === 1 ? ' room cleared' : ' rooms cleared'), K.text);
+      if (o.won) R.textCenter(top + 1, day ? '* RUN COMPLETE *' : '* YOU CLEARED EVERY ROOM *', K.gold);
+      else R.titleCenter(top + 1, 'OUT OF LIVES');
+      R.textCenter(top + 3, o.won ? 'all ' + o.rooms + ' rooms' : o.rooms + (o.rooms === 1 ? ' room cleared' : ' rooms cleared'), K.text);
       if (o.assisted) R.textCenter(top + 4, 'assists on: no record', K.warn);
       else if (o.newBest) R.textCenter(top + 4, day ? "today's new best!" : 'new best!', K.good);
-      else R.textCenter(top + 4, (day ? "today's best " : 'best ') + Math.max(o.best, o.rooms), K.textDim);
+      else R.textCenter(top + 4, (day ? "today's best " : 'best ') + (o.bestTime != null ? G.fmtTime(o.bestTime) : Math.max(o.best, o.rooms)), K.textDim);
       const put = (r, a, b) => { R.text(10, top + r, a, K.textDim); R.text(21, top + r, b, K.text); };
       put(6, 'time', G.fmtTime(o.time));
       if (!o.won) put(7, 'last room', (o.at || '-').slice(0, 27));
@@ -590,16 +606,17 @@ G.Patch = (function () {
       this.menu.update();
     },
     draw() {
-      const R = G.Render, r = all(), today = dayBest(G.today()), i = this.menu.sel;
+      const R = G.Render, r = all(), today = r.days[G.today()] || { c: 0, t: null }, n = pool().length, i = this.menu.sel;
+      const far = (c, of, t) => (!c ? '' : c < of ? c + '/' + of : 'all ' + of + (t != null ? '  ' + G.fmtTime(t) : ''));
       R.titleCenter(2, 'PATCH RUN');
       R.textCenter(4, 'Room after room, harder and harder, with ' + T.LIVES + ' lives.', K.text);
       R.textCenter(5, 'After every room you pick a patch that helps you.', K.textDim);
       R.textCenter(6, 'Every ' + T.BUG_EVERY + ' rooms a bug asks if you want it...', K.textDim);
       this.menu.draw(9, 18);
-      R.textCenter(13, i === 0 ? 'other rooms and patches every time' : i === 1 ? 'the same for everyone, new every day' : '', K.textDim);
-      const put = (row, name, v) => { R.text(15, row, name, K.textDim); R.textRight(41, row, String(v || '-'), v ? K.accent : K.textDim); };
-      put(16, 'most rooms cleared', r.best);
-      put(17, "today's best", today);
+      R.textCenter(13, i === 0 ? 'all ' + n + ' rooms, each one once, in a new order' : i === 1 ? T.DAY_ROOMS + ' rooms, the same for everyone, new every day' : '', K.textDim);
+      const put = (row, name, v) => { R.text(11, row, name, K.textDim); R.textRight(45, row, String(v || '-'), v ? K.accent : K.textDim); };
+      put(16, 'most rooms', far(r.best, n, r.bestTime));
+      put(17, "today's best", far(today.c, T.DAY_ROOMS, today.t));
       put(18, 'runs', r.runs);
       put(19, 'bugs survived', r.bugs);
       if (G.assistActive()) R.textCenter(21, 'assists are on: nothing will be recorded', K.warn);
