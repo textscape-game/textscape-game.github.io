@@ -12,6 +12,16 @@
 // Letters like c with a caron show as plain c (the game draws ASCII only).
 G.CHANGELOG = [
   {
+    version: '2.0.2',
+    date: '2026-12-25',
+    title: '',
+    changes: [
+      'online games are safer: fixed a problem in the game server',
+      'the host of a peer-to-peer game can no longer pretend that it is another game',
+      'in Options, moving to another row shows what that row does again, instead of the last message',
+    ],
+  },
+  {
     version: '2.0.1',
     date: '2026-12-25',
     title: '',

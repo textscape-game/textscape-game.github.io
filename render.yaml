@@ -13,6 +13,9 @@ services:
     envVars:
       - key: SITE_URL
         value: https://textscape-game.github.io/
+      # This server's own address: an admin's orders name the server they are for.
+      - key: CLOUD_URL
+        value: https://textscape.onrender.com
       # Only the game's website may connect (browsers send the page's origin and pages can't fake it),
       # so a copy opened from a file or put online elsewhere, maybe edited, can't join its games.
       # Must match OFFICIAL_SITES in js/config.js (an origin has no path): the address since 1.8, and

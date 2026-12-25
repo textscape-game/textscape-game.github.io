@@ -218,7 +218,7 @@
           if (Math.random() < 0.2) world.fx.dust(mx > 0 ? this.x + this.w : this.x, this.cy, 1, -mx * 0.3);
         }
         const half = Math.abs(this.vy) < P.HALF_GRAV_THRESHOLD && (inp.held.jump || this.autoJump);
-        this.vy = approach(this.vy, maxFall, P.GRAVITY * (half ? 0.5 : 1) * dt);
+        this.vy = approach(this.vy, maxFall, P.GRAVITY * (world.settings.gravity || 1) * (half ? 0.5 : 1) * dt);   // (gravity: only an admin's effect sets it)
       }
 
       // variable jump height: holding jump keeps the upward speed for a short time
@@ -443,6 +443,13 @@
       this.stamina = P.STAMINA_MAX;
       this.remY = 0;
       this.sx = 0.6; this.sy = 1.5;
+    }
+
+    // An admin's launch (js/passes.js): a big spring from wherever you are.
+    launched(world) {
+      this.springBounce(world);
+      this.vy = this.varJumpSpeed = -P.SPRING_SPEED * 1.5;
+      this.vx = (Math.random() < 0.5 ? -1 : 1) * P.MAX_RUN * (1 + Math.random());
     }
 
     // Can a side spring throw you that way? Not twice at once: two of them on one wall count as one.

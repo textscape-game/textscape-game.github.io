@@ -141,7 +141,7 @@ G.Play = (function () {
     // multiplayer: players with the same netKey see each other
     S.netKey = arg.netKey || (G.Net ? G.Net.levelKey(S.level, S.key) : null);
     S.run = {
-      time: 0, deaths: 0, secured: new Set(), assisted: G.assistActive(), total: G.Level.countCollectibles(S.level),
+      time: 0, deaths: 0, secured: new Set(), assisted: G.assistActive(), own: G.assistActive(), chaos: false, total: G.Level.countCollectibles(S.level),
       midStart: S.spawnRoom > 0,   // e.g. joined a friend in room 3: no best time
       dashes: 0, jumps: 0, roomDeaths: 0,
       unlocked: [],                // cosmetics earned during this run
@@ -252,7 +252,7 @@ G.Play = (function () {
     for (const ev of inp.events) if (!ev.repeat) G.Binds.noteKey(ev.code);   // the bar shows the keys you use
     if (inp.hit.chat && G.Net && G.Net.connected && !(S.mode && S.mode.busy && S.mode.busy(S))) G.Net.chatPrompt();
     if (!S.done && !(S.hold > 0)) S.run.time += dt;
-    if (G.assistActive()) S.run.assisted = true;
+    if (G.assistActive()) S.run.assisted = S.run.own = true;
     if (!S.done && counted()) G.Stats.add('time', dt);
 
     if (S.trans) {
@@ -265,7 +265,7 @@ G.Play = (function () {
     }
     if (S.shake.t > 0) { S.shake.t -= dt; if (S.shake.t <= 0) S.shake.amt = 0; }
 
-    S.world.settings = rules();
+    S.world.settings = G.Passes ? G.Passes.rules(rules(), S) : rules();   // (an admin's effects, online)
     const sdt = dt * S.world.settings.speed;
     const p = S.player;
     if (S.hold > 0) {   // (a countdown)
@@ -281,7 +281,7 @@ G.Play = (function () {
     if ((inp.hit.prevRoom || inp.hit.nextRoom) && p.state !== 'dead' && !S.mode) {
       const n = S.level.rooms.length;
       const ni = (S.roomIndex + (inp.hit.nextRoom ? 1 : -1) + n) % n;
-      S.run.assisted = true;
+      S.run.assisted = S.run.own = true;
       startWipe(() => { loadRoom(ni); check(); });
       return;
     }
@@ -362,7 +362,7 @@ G.Play = (function () {
     S.done = true;
     const res = {
       name: S.level.name, time: S.run.time, deaths: S.run.deaths,
-      got: S.run.secured.size, total: S.run.total, assisted: S.run.assisted, midStart: S.run.midStart, key: S.key,
+      got: S.run.secured.size, total: S.run.total, assisted: S.run.assisted, chaos: S.run.chaos && !S.run.own, midStart: S.run.midStart, key: S.key,
     };
     if (S.fromEditor) {
       quit();
@@ -536,6 +536,9 @@ G.Play = (function () {
 
   return {
     enter, update, draw, retryRoom, leave, quit, plugins,
+    // run.assisted: nothing is recorded. own: by the player's own assists; chaos: by an admin's effects,
+    // which everyone in the game has (js/passes.js): races and party games rank those runs as usual
+    ownAssist: (run) => run.assisted && (run.own || !run.chaos),
     get state() { return S; },
   };
 })();
@@ -599,6 +602,7 @@ G.Game = (function () {
   function draw() {
     G.Render.clear();
     scene.draw();
+    if (G.Passes) G.Passes.draw();       // an admin's big letters
     if (G.UI && G.UI.drawOverlay) G.UI.drawOverlay();   // text box (chat etc.) on top of any scene
   }
 
@@ -616,10 +620,13 @@ G.Game = (function () {
     if (window.matchMedia) G.UI.phoneCheck(window.matchMedia);   // a phone: say that it needs a keyboard
     G.Move.start();   // saves brought from the old address (#move=...): the title screen asks
     G.Share.start();  // a link to a level (#level=...): the title screen asks
+    const fromLogin = G.Cloud.start();   // back from logging in with Discord (#cloud=...): Options shows how it went
 
     const q = new URLSearchParams(location.search);
     if (q.has('selftest')) {
       setScene('selftest');
+    } else if (fromLogin) {
+      setScene('options', { back: 'title', cloud: true });
     } else if (q.has('room') && !q.has('level') && scenes.multi) {
       setScene('multi', { back: 'title', join: q.get('room'), on: q.get('on') || '' });   // an invite link: join that game (on: which server)
     } else if (q.has('level') && G.devLocal()) {   // (testing, on local pages only: on the website it would skip the locks)

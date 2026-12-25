@@ -318,7 +318,7 @@ G.Party = (function () {
   const towerOver = (r) => (res) => {
     if (r === race && r.me.state === 'run') {
       r.me.v = G.clamp(Math.floor(+(res && res.cells) || 0), 0, MAX_CELLS);
-      finish(+(res && res.time) || 0, r.run.assisted);
+      finish(+(res && res.time) || 0, G.Play.ownAssist(r.run));
     }
     results = r;   // (on the next step: this may come from the middle of a scene change)
   };
@@ -397,7 +397,7 @@ G.Party = (function () {
       const c = s.mode && s.mode.cells;   // (js/climb.js counts them)
       if (mine(s) && race.info.tower && Number.isInteger(c) && c > race.me.v) race.me.v = Math.min(MAX_CELLS, c);
     },
-    done(s, res) { if (mine(s) && !race.info.tower) finish(res.time, res.assisted); },
+    done(s, res) { if (mine(s) && !race.info.tower) finish(res.time, G.Play.ownAssist(s.run)); },
     // (leaving a tower counts as falling: js/climb.js has told the height by now)
     stop(s) { if (mine(s)) giveUp(); },
     over(s, r, a) { drawOwnEmote(s, a); },

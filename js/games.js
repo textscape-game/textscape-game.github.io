@@ -352,7 +352,7 @@ G.Games = (function () {
     if (best > 3 && best < 99) g.cut = true;
     else if (g.cut) { g.cut = false; g.resync = clock + T.RESYNC; }
     if (missed > 0) g.left = Math.max(0, g.left - missed);
-    if (S().run.assisted && (!g.me.assisted || clock - g.asSent > 4)) { g.me.assisted = true; g.asSent = clock; send('as'); }
+    if (G.Play.ownAssist(S().run) && (!g.me.assisted || clock - g.asSent > 4)) { g.me.assisted = true; g.asSent = clock; send('as'); }
 
     if (g.wait > 0) {
       g.wait = Math.max(0, g.wait - dt);

@@ -642,10 +642,11 @@
   };
 
   // ---------- options & assist ----------
-  // Groups that open and close: Customization, Display, Assist, Saves. They stay open between visits
+  // Groups that open and close: Customization, Display, Assist, Saves, Cloud saves. They stay open between visits
   // to this screen (until the page is reloaded).
   const onOff = (v) => (v ? 'on' : 'off');
   const openGroups = new Set();
+  const CLOUD_GROUP = 'Cloud saves & Discord login';
   const options = {
     enter(arg) {
       this.back = arg.back || 'title';
@@ -695,11 +696,75 @@
             else { this.resetArm = true; this.msg = 'Choose again to erase best times and collectibles.'; }
           } },
         ] },
+        ...(G.CFG.CLOUD || G.Cloud.available() ? [{ group: CLOUD_GROUP, items: this.cloudItems() }] : []),   // (switched off: not there)
         // (the self-test comes back here, to Options opened from wherever this one was)
         { label: 'Run self-test', action: () => G.Game.setScene('selftest', { back: 'options', optionsBack: this.back }) },
         { label: 'Back', action: () => this.leaveTo() },
       ], openGroups);
       this.msg = '';
+      this.confirm = '';
+      G.Cloud.calm();
+      this.cloudSeen = G.Cloud.version;
+      if (arg.cloud) {             // back from logging in with Discord
+        const g = this.menu.tree.find(x => x.group === CLOUD_GROUP);
+        this.menu.setOpen(g, true);
+        this.menu.sel = this.menu.items.indexOf(g);
+        this.cloudDo(G.Cloud.finishLogin());
+      } else if (openGroups.has(CLOUD_GROUP)) G.Cloud.refresh();
+    },
+    // ----- cloud saves (js/cloud.js) -----
+    // The rows depend on whether you're logged in: G.Cloud.version goes up when they need to be made again.
+    cloudItems() {
+      const C = G.Cloud, about = { label: 'What is kept online?', note: 'Opens a short page.', action: () => G.UI.openLink('privacy.html') };
+      if (!C.available()) return [{ label: 'Only on the website', dim: true, note: 'Cloud saves work on textscape-game.github.io.', action() {} }];
+      const run = (fn) => () => this.cloudDo(fn());
+      // a row that deletes or replaces something: Enter twice
+      const twice = (label, warn, fn, note) => ({ label, note, action: () => {
+        if (this.confirm === label) { this.confirm = ''; this.cloudDo(fn()); } else { this.confirm = label; this.msg = warn; }
+      } });
+      if (!C.loggedIn) {
+        return [
+          { label: 'Log in with Discord', note: 'Optional: keeps a copy of your saves online.', action: () => {
+            if (this.back === 'pause' || (G.Net && G.Net.inGame)) { this.msg = 'This leaves the page: log in from the title screen.'; return; }
+            this.cloudDo(C.login());
+          } },
+          { label: 'Enter a link code', note: 'Made on a computer that is logged in.', action: () => G.UI.ask('Link code:', '', 12, (v) => { if (v) this.cloudDo(C.pair(v)); }) },
+          about,
+        ];
+      }
+      const save = C.save, has = !!(save && save.at);
+      const out = [
+        { label: 'Upload saves', note: has ? 'Online now: ' + C.when(save.at) + '. This replaces it.' : 'Nothing is online yet.', action: run(() => C.upload()) },
+        { label: 'Download saves', dim: !has, note: has ? 'From ' + C.when(save.at) + '. It never deletes anything here.' : 'Nothing is online yet.', action: run(() => C.download()) },
+      ];
+      if (save && save.before) out.push({ label: 'Download the one before', note: 'From ' + C.when(save.before) + '. It never deletes anything here.', action: run(() => C.download(true)) });
+      if (has) out.push(twice('Remove online saves', 'Choose again to remove your saves from the server.', () => C.removeSave(), 'The saves on this computer stay.'));
+      out.push({ label: 'Link code lasts', note: 'How long the next link code can be used.', value: () => C.CODE_FOR[C.codeFor],
+        change: (d) => { const k = Object.keys(C.CODE_FOR); C.codeFor = k[(k.indexOf(C.codeFor) + d + k.length) % k.length]; } });
+      if (C.has('admin')) out.push({ label: 'With admin powers', note: 'Off: that computer gets your saves, no powers.', value: () => onOff(C.codeAdmin), change: () => { C.codeAdmin = !C.codeAdmin; } });
+      out.push(
+        { label: 'Make a link code', note: 'Logs in another computer once, without Discord.', action: run(() => C.makeCode()) },
+        { label: 'Log out', note: 'Your saves stay, here and online.', action: run(() => C.logout()) },
+        twice('Delete my cloud account', 'Choose again to delete everything the server has.', () => C.deleteAccount(), 'The saves on this computer stay.'),
+        about);
+      return out;
+    },
+    // p: what G.Cloud is doing; it ends with a line for the player
+    cloudDo(p) {
+      this.msg = 'One moment...';
+      const mine = this.cloudJob = {};
+      p.then((text) => { if (this.cloudJob === mine) this.msg = text; });
+    },
+    cloudRows() {
+      this.cloudSeen = G.Cloud.version;
+      const m = this.menu, g = m.tree.find(x => x.group === CLOUD_GROUP), cur = m.items[m.sel];
+      if (!g) return;
+      g.items = this.cloudItems();
+      for (const it of g.items) it.inGroup = g;
+      // stay on the same row, or on the group's name when that row is gone
+      const now = cur && cur.inGroup === g ? g.items.find(x => x.label === cur.label) || g : cur;
+      m.rebuild();
+      m.sel = Math.max(0, m.items.indexOf(now));
     },
     leaveTo() {
       G.Game.setScene(this.back === 'pause' ? 'pause' : 'title');
@@ -720,9 +785,11 @@
     },
     update() {
       if (I().hit.back) { this.leaveTo(); return; }
-      const before = this.menu.sel;
+      if (this.cloudSeen !== G.Cloud.version) this.cloudRows();
+      const before = this.menu.sel, open = openGroups.has(CLOUD_GROUP);
       this.menu.update();
-      if (this.menu.sel !== before) this.resetArm = false;
+      if (this.menu.sel !== before) { this.resetArm = false; this.confirm = ''; this.msg = ''; G.Cloud.calm(); }   // (the new row's note shows)
+      if (!open && openGroups.has(CLOUD_GROUP)) G.Cloud.refresh();   // (what's online, for the rows' notes)
     },
     draw() {
       if (this.back === 'pause') { G.Play.draw(); R().box(6, 0, COLS - 12, ROWS); }
@@ -750,6 +817,7 @@
         { label: 'Cosmetics', action: () => G.Game.setScene('cosmetics', { back: 'pause' }) },
         { label: 'Achievements', action: () => G.Game.setScene('achievements', { back: 'pause' }) },
         { label: 'Multiplayer', action: () => G.Game.setScene('multi', { back: 'pause' }) },
+        ...(G.Cloud.has('admin') ? [{ label: 'Admin panel', action: () => G.Game.setScene('admin', { back: 'pause' }) }] : []),
         { label: 'Edit this level', edit: true, action: () => {
           const key = st.key;
           G.Play.quit();
@@ -828,7 +896,7 @@
         label, slot, value: () => this.shown(slot).name,
         dim: () => !G.Cosmetics.owned(this.shown(slot)),
         change: (d) => {
-          const l = G.Cosmetics.list(slot), i = l.indexOf(this.shown(slot));
+          const l = G.Cosmetics.shown(slot), i = l.indexOf(this.shown(slot));
           const c = l[(i + d + l.length) % l.length];
           this.browse[slot] = c;
           G.Cosmetics.equip(slot, c.id);   // (only when it's yours)
@@ -935,7 +1003,7 @@
       const it = this.item(), slot = it && it.slot;
       let hint = 'Enter choose   Esc back';
       if (slot) {
-        const C = G.Cosmetics, c = this.shown(slot), l = C.list(slot), have = C.owned(c);
+        const C = G.Cosmetics, c = this.shown(slot), l = C.shown(slot), have = C.owned(c);
         const n = ' ' + (l.indexOf(c) + 1) + '/' + l.length + ' ';   // on the box's border
         R().fillCells(PV.col + PV.w - 2 - n.length, PV.row, n.length, 1, K.bg);
         R().text(PV.col + PV.w - 2 - n.length, PV.row, n, K.textDim);
@@ -1114,7 +1182,7 @@
     draw() {
       if (this.list) { this.drawList(); return; }
       const r = this.res;
-      const note = r.assisted ? 'assist used: nothing recorded' : r.midStart ? 'started mid-level: best time not recorded' : '';
+      const note = r.chaos ? "an admin's effects were on: nothing recorded" : r.assisted ? 'assist used: nothing recorded' : r.midStart ? 'started mid-level: best time not recorded' : '';
       const y = note ? 17 : 16, end = this.earned.length ? y + this.earned.length : 17;   // (end: the last row's)
       R().box(10, 3, COLS - 20, end - 1);
       R().textCenter(5, 'LEVEL COMPLETE', K.good);

@@ -28,6 +28,15 @@ G.CFG = {
   // The first is the address since version 1.8; the second is the old one, kept for players who
   // still have a tab open there (it now only forwards here, bringing their saves along).
   OFFICIAL_SITES: ['https://textscape-game.github.io', 'https://mladiburneraccount.github.io'],
+  // The server that keeps cloud saves and logs players in with Discord (js/cloud.js, cloud.py): one of
+  // NET_SERVERS, started with --cloud. Only the website uses it. Empty: all of it is off and hidden (no
+  // login, no cloud saves, no special looks, no admin panel).
+  // OFF until that server runs the new version. Then: 'https://textscape.orangenet.cc', and its key below.
+  CLOUD: '',
+  // Its public key: browsers check testers' and admins' signed papers with it (js/passes.js), online
+  // servers an admin's orders (server.py reads it here). From https://...orangenet.cc/cloud/status. Empty:
+  // no special looks for others to see and no admin powers.
+  CLOUD_KEY: '',
   // Where moved saves may come from (#move=..., see G.Move in storage.js).
   OLD_SITE: 'https://mladiburneraccount.github.io',
 

@@ -40,6 +40,8 @@ G.Net = (function () {
     blocked: () => 'Found the game, but could not connect to its host. This network may block peer-to-peer games.',
     slow: () => 'Too many wrong codes from here. Wait a minute and try again.',
     kicked: () => 'The host removed you from that game.',
+    admin: () => 'An admin removed you from that game.',
+    closed: () => 'An admin closed that game.',
   };
 
   // status: off | connecting | on | reconnecting (dropped out of a game, getting back in)
@@ -337,6 +339,12 @@ G.Net = (function () {
     if (!m || typeof m !== 'object') return;
     switch (m.t) {
       case 'welcome': {
+        // A peer-to-peer host is a stranger's browser: it may not say that this is another game than the one
+        // we asked for (testers' and admins' papers are signed for the game we think we're in: js/passes.js),
+        // nor change its mind later.
+        if (status === 'on') break;
+        const asked = room ? room.code : want && want.code;
+        if (asked && cleanCode(m.room) !== asked) { stop('That host answered for another game. Not joined.'); break; }
         const again = !!room;
         myId = m.id | 0; status = 'on'; error = ''; forgetPlayers(); want = null;
         room = { code: cleanCode(m.room), public: m.public === true, name: cleanText(m.name, 24) || 'a game', p2p: mode === 'p2p' };
@@ -362,7 +370,7 @@ G.Net = (function () {
         if (kicked) say('the host removed you from the game', K.warn);
         break;
       }
-      case 'join': { const p = addPlayer(m); if (p) say(p.name + ' joined', K.good); lastK = ''; break; }   // (they get your cosmetics at once)
+      case 'join': { const p = addPlayer(m); if (p) say(p.name + ' joined', K.good); lastK = ''; if (G.Passes) G.Passes.greet(); break; }   // (they get your cosmetics at once)
       case 'leave': {
         const p = players.get(m.id);
         if (p) { say(p.name + (m.why === 'kicked' ? ' was kicked' : ' left'), K.textDim); players.delete(m.id); muted.delete(m.id); }
@@ -390,6 +398,8 @@ G.Net = (function () {
       }
       case 'lvreq': if (!muted.has(m.id)) onLevelRequest(m); break;
       case 'lvdata': onLevelData(m); break;
+      // an admin's message to every game (online servers check who sent it; a peer-to-peer host can't)
+      case 'adm': if (mode === 'server' && typeof m.say === 'string' && G.Passes) G.Passes.bigText(m.say, 'admin'); break;
     }
   }
 
@@ -463,6 +473,7 @@ G.Net = (function () {
         cos: null, facing: 1,       // their cosmetics ({a, d, t, u, r, s}: G.Cosmetics.fromWire), the way they face
         dash: [0, 0],               // the direction of their last dash (for its trail)
         fxq: [],                    // their effects, played when the ghost gets there: { t, k, a: [numbers] }
+        grants: null,               // what a signed pass says they are (js/passes.js): ['tester']
         known: false, noticeT: -99, // level notices: not for their first update; at most one per 3 s
         drawX() { return this.rx; }, drawY() { return this.ry; },
       };
@@ -488,7 +499,7 @@ G.Net = (function () {
     p.lv = lv; p.r = rm;
     p.ln = cleanText(m.ln, 40); p.rn = cleanText(m.rn, 40);
     p.deaths = m.d | 0;
-    if (m.k !== undefined) { const c = G.Cosmetics.fromWire(m.k); if (c) p.cos = c; }   // their cosmetics (a bad one: ignored)
+    if (m.k !== undefined) { const c = G.Cosmetics.fromWire(m.k, p.grants); if (c) p.cos = c; }   // their cosmetics (a bad one: ignored)
     if (lv && typeof m.x === 'number' && typeof m.y === 'number' && isFinite(m.x) && isFinite(m.y)) {
       const dead = m.s === 'x';
       const last = p.snaps[p.snaps.length - 1];
@@ -647,6 +658,7 @@ G.Net = (function () {
       dropAsk();
     }
     for (const p of players.values()) { place(p, t - DELAY); if (p.fxq.length) playFx(p, t - DELAY); }
+    if (G.Passes) G.Passes.tick();
     sendT -= dt;
     if (sendT > 0) return;
     sendT = SEND_EVERY;
@@ -667,6 +679,7 @@ G.Net = (function () {
   function onEvent(m) {
     const p = players.get(m.id);
     if (!p) return;
+    if (m.k === 'pass' || m.k === 'order') { if (G.Passes) G.Passes.onEvent(m, p); return; }   // signed: js/passes.js
     if (m.k !== 'finish') { if (G.Party) G.Party.onEvent(m, p); return; }   // emotes, races (js/party.js)
     say(p.name + ' finished ' + (hiddenLevel(p.lv) ? 'something secret' : cleanText(m.ln, 26)) + ' in ' + G.fmtTime(+m.time) + (m.assisted ? ' (assist)' : ''), p.color, 8);
   }
@@ -878,6 +891,7 @@ G.Net = (function () {
     get games() { return games.list; },
     get gamesMax() { return games.max; },
     get players() { return Array.from(players.values()); },
+    player: (id) => players.get(id) || null,
     get id() { return myId; },
     get feed() { return feed.map(f => f.text); },
     get log() { return log.map(m => m.text); },
@@ -890,9 +904,9 @@ G.Net = (function () {
   const N = G.Net;
   const R = () => G.Render;
   const COL_L = 8, COL_V = 27, TOP = 3, IP_ROW = 16, BACK_ROW = 17;
-  // where the status lines and the list go: below 3 menu rows, or 4 (with the Server row: then the
-  // list shows 4 rows instead of 5)
-  const LAYOUT = { 3: { status: 7, head: 10, top: 11, rows: 5 }, 4: { status: 8, head: 11, top: 12, rows: 4 } };
+  // where the status lines and the list go: below 3 menu rows, 4 (with the Server row: then the
+  // list shows 4 rows instead of 5) or 5 (an admin's)
+  const LAYOUT = { 3: { status: 7, head: 10, top: 11, rows: 5 }, 4: { status: 8, head: 11, top: 12, rows: 4 }, 5: { status: 9, head: 12, top: 13, rows: 3 } };
   // what Host makes, as left/right on its row switches it (see G.Net.hostKind)
   const KINDS = ['private', 'public', 'p2p'], KIND_LABEL = { private: 'private', public: 'public', p2p: 'peer-to-peer' };
 
@@ -940,6 +954,11 @@ G.Net = (function () {
         }
         list.push({ key: 'join', label: 'Join with a code', action: () => this.askCode() });
         for (const g of N.games) list.push({ key: 'g' + g.code, game: g, action: () => N.join(g.code) });
+      }
+      if (G.Cloud && G.Cloud.has('admin')) {
+        const row = { key: 'admin', label: 'Admin panel', action: () => G.Game.setScene('admin', { back: 'multi', multiBack: this.back }) };
+        const at = list.findIndex(it => it.player || it.game);
+        list.splice(at < 0 ? list.length : at, 0, row);     // (with the other menu rows, above the list)
       }
       list.push({ key: 'back', label: 'Back', action: () => this.leaveTo() });
       return list;
@@ -1003,7 +1022,7 @@ G.Net = (function () {
       if (this.back === 'pause') r.box(0, 0, COLS, ROWS);
       r.titleCenter(1, 'MULTIPLAYER');
       const items = this.items();
-      const L = this.lay = LAYOUT[items.filter(it => !it.player && !it.game && it.key !== 'back').length > 3 ? 4 : 3];
+      const L = this.lay = LAYOUT[G.clamp(items.filter(it => !it.player && !it.game && it.key !== 'back').length, 3, 5)];
       let row = TOP;
       for (const it of items) {
         if (it.player || it.game) continue;

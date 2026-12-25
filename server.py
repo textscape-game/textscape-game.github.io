@@ -30,6 +30,10 @@ Options (each also works as an environment variable, which is how Render passes 
                                     front page then sends visitors there (with ?room= links intact),
                                     so there is one place to play. Rooms, /health and /rooms work as
                                     before. Default: the server shows the game itself.
+    --cloud FOLDER  CLOUD_DIR=...   cloud saves and the Discord login (cloud.py), kept in this folder.
+                                    Needs --site, --origins and --cloud-url. Default: off.
+    --cloud-url URL CLOUD_URL=URL   this server's own public address. Discord sends players back to it, and
+                                    an admin's orders name it (without it they are refused).
 Ctrl+C stops it.
 """
 import argparse
@@ -50,7 +54,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 PROTOCOL = 2                    # bumped when the messages change; older pages are told to reload
 GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'   # fixed by the WebSocket standard
 ROOT = os.path.dirname(os.path.abspath(__file__))
-STATIC = re.compile(r'^/(index\.html|style\.css|js/[A-Za-z0-9_/-]+\.js)$')   # all the game needs
+STATIC = re.compile(r'^/(index\.html|privacy\.html|style\.css|js/[A-Za-z0-9_/-]+\.js)$')   # all the game needs
 
 MAX_PER_ROOM = 16
 MAX_ROOMS = 200
@@ -80,6 +84,7 @@ trust_proxy = False             # take addresses from X-Forwarded-For
 ip_header = ''                  # take addresses from this header ('' = don't)
 ip_header_seen = None           # logged once: was ip_header there? (never the address itself)
 site_url = ''                   # the front page redirects here ('' = serve the game)
+cloud = None                    # cloud saves (cloud.py), only with --cloud
 
 
 def log(text):
@@ -346,6 +351,13 @@ def hello(c, msg):
         log('room opened (%s) - %s' % ('public' if room.public else 'private', summary))
 
 
+def keep_out(room, target):         # call with lock held
+    """Kicked from a public game: their address can't come back while the game lasts, unless someone still in
+    it has the same one."""
+    if room.public and target.addr and all(o.addr != target.addr for o in room.members.values() if o is not target):
+        room.banned.add(target.addr)
+
+
 def kick(c, to):
     """The host removes a player. In a public game their address can't come back while the game
     lasts, unless someone still in it has the same one (a whole school shares an address). A private
@@ -358,8 +370,7 @@ def kick(c, to):
         if target is None:
             return
         target.room = None
-        if room.public and target.addr and all(o.addr != target.addr for o in room.members.values()):
-            room.banned.add(target.addr)
+        keep_out(room, target)
     target.refuse('kicked')     # (still in clients: if they stay connected, keepalive drops them)
     broadcast(room, {'t': 'leave', 'id': to, 'why': 'kicked'})
 
@@ -406,7 +417,7 @@ def handle(c, text):
         target.send(msg)
 
 
-def leave(c):
+def leave(c, why=None):
     with lock:
         if clients.pop(c.id, None) is not None:     # (leave can run twice for one player)
             a = addrs.get(c.addr)
@@ -422,7 +433,7 @@ def leave(c):
                 host = room.host = next(iter(room.members))
         summary = counts()
     if room and room.members:
-        broadcast(room, {'t': 'leave', 'id': c.id})
+        broadcast(room, dict(t='leave', id=c.id, **({'why': why} if why else {})))
         if host:
             broadcast(room, {'t': 'host', 'id': host})
     elif room:
@@ -435,6 +446,90 @@ def drop(c):
     c.dead = True
     leave(c)
     c.kill()
+
+
+# ---------- admins ----------
+# An admin's page asks the cloud server (cloud.py) for a signed order and brings it to POST /admin on the
+# server it is for. Nothing here knows who the admins are: the signature says it is one of them.
+SHA256_RSA = bytes.fromhex('3031300d060960864801650304020105000420')     # (how PKCS #1 writes "a SHA-256 hash")
+admin_key = 0                   # the public key (RSA modulus): CLOUD_KEY in js/config.js, or cloud.py's own
+own_url = ''                    # this server's public address: orders for another one are refused
+used_orders = {}                # n of every order still good -> when it ends (guarded by lock)
+
+
+def key_number(text):
+    try:
+        n = int.from_bytes(base64.urlsafe_b64decode(text + '=' * (-len(text) % 4)), 'big')
+    except ValueError:
+        return 0
+    return n if n.bit_length() == 2048 else 0
+
+
+def key_in_game():
+    """CLOUD_KEY in js/config.js: one place for the browsers and the servers."""
+    try:
+        with open(os.path.join(ROOT, 'js', 'config.js'), encoding='utf-8') as f:
+            m = re.search(r"^\s*CLOUD_KEY:\s*'([A-Za-z0-9_-]*)'", f.read(), re.M)
+    except OSError:
+        return ''
+    return m.group(1) if m else ''
+
+
+def signed(text, sig):
+    """Did the cloud server's key sign this text? (RSASSA-PKCS1-v1_5: the whole block is compared.)"""
+    try:
+        raw = base64.urlsafe_b64decode(sig + '=' * (-len(sig) % 4))
+    except ValueError:
+        return False
+    if not admin_key or len(raw) != 256 or int.from_bytes(raw, 'big') >= admin_key:
+        return False
+    end = SHA256_RSA + hashlib.sha256(text.encode('utf-8')).digest()
+    want = b'\x00\x01' + b'\xff' * (253 - len(end)) + b'\x00' + end
+    return pow(int.from_bytes(raw, 'big'), 65537, admin_key).to_bytes(256, 'big') == want
+
+
+def admin_order(body):
+    """-> (HTTP status, answer). body: { s: the order's text, g: its signature }, as cloud.py made it."""
+    try:
+        msg = json.loads(body.decode('utf-8'))
+        text, sig = msg['s'], msg['g']
+        if not (isinstance(text, str) and isinstance(sig, str) and signed(text, sig)):
+            return 403, {'err': 'signature'}
+        order = json.loads(text)
+        if order.get('k') != 'server' or not own_url or order.get('place') != own_url:
+            return 403, {'err': 'place'}
+        do, n, ends = order['do'], order['n'], order['ends']
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return 400, {'err': 'what'}
+    now = time.time()
+    with lock:
+        for k in [k for k, e in used_orders.items() if e < now]:
+            del used_orders[k]
+        if ends < now or n in used_orders:
+            return 403, {'err': 'late'}
+        used_orders[n] = ends
+        code = do.get('who') or do.get('kick') or do.get('close')
+        room = rooms.get(code) if code else None
+        everywhere = list(rooms.values())
+        members = list(room.members.values()) if room else []
+        if code and (room is None or not room.public):
+            return 404, {'err': 'game'}         # (a private one: not an admin's business)
+        targets = members if 'close' in do else [c for c in members if 'kick' in do and c.id == do.get('id')]
+        if 'kick' in do:
+            for c in targets:
+                keep_out(room, c)
+    if 'say' in do:
+        for r in everywhere:
+            broadcast(r, {'t': 'adm', 'say': do['say']})
+        return 200, {'games': len(everywhere)}
+    if 'who' in do:
+        return 200, {'players': [[c.id, c.name] for c in members]}
+    for c in targets:
+        c.refuse('closed' if 'close' in do else 'admin')
+        leave(c, 'kicked')
+    if 'close' in do:
+        log('an admin closed a game')
+    return (200, {}) if targets else (404, {'err': 'player'})
 
 
 def serve_client(rfile, sock, addr):
@@ -508,6 +603,19 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-store')
         super().end_headers()
 
+    def parse_request(self):
+        """A GET, HEAD or OPTIONS with a body: no. Nobody would read the body, so its bytes would count as the
+        next request, and the proxy in front shares this connection between players: one would get another's
+        answer (their login, their save)."""
+        if not super().parse_request():
+            return False
+        if self.command in ('GET', 'HEAD', 'OPTIONS') and (
+                self.headers.get('Transfer-Encoding') or any(n.strip() != '0' for n in self.headers.get_all('Content-Length', []))):
+            self.close_connection = True
+            self.send_error(400)
+            return False
+        return True
+
     def list_directory(self, path):
         self.send_error(404)
         return None
@@ -518,10 +626,32 @@ class Handler(SimpleHTTPRequestHandler):
     def do_HEAD(self):
         self.route(head=True)
 
+    def do_POST(self):
+        self.to_cloud('POST')
+
+    def do_PUT(self):
+        self.to_cloud('PUT')
+
+    def do_DELETE(self):
+        self.to_cloud('DELETE')
+
+    def do_OPTIONS(self):
+        self.to_cloud('OPTIONS')
+
+    def to_cloud(self, method):
+        if cloud and self.path.startswith('/cloud/'):
+            return cloud.http(self, method)
+        if self.path == '/admin' and method in ('POST', 'OPTIONS'):
+            return self.from_admin(method)
+        self.close_connection = True        # (whatever came along with it stays unread)
+        self.send_error(404 if self.path.startswith('/cloud/') else 501)
+
     def route(self, head):
         path = self.path.split('?', 1)[0]
         if path == '/ws' and not head:
             return self.upgrade()
+        if cloud and path.startswith('/cloud/') and not head:
+            return cloud.http(self, 'GET')
         if path == '/health':               # also wakes a sleeping free Render service
             return self.small(b'ok\n', 'text/plain; charset=utf-8', head)
         if path == '/rooms':                # the public games list
@@ -535,6 +665,30 @@ class Handler(SimpleHTTPRequestHandler):
             return None
         self.path = path
         return super().do_HEAD() if head else super().do_GET()
+
+    def from_admin(self, method):
+        origin, n = self.headers.get('Origin', ''), self.headers.get('Content-Length', '')
+        if allowed_origins is not None and origin not in allowed_origins:
+            status, out, origin = 403, {'err': 'origin'}, ''
+        elif method == 'OPTIONS':
+            status, out = 200, {}
+        elif not re.match(r'^\d{1,4}$', n) or int(n) > MAX_SMALL:
+            status, out = 413, {'err': 'big'}
+        else:
+            status, out = admin_order(self.rfile.read(int(n)))
+        body = json.dumps(out, separators=(',', ':')).encode()
+        self.send_response(status)
+        if origin:
+            self.send_header('Access-Control-Allow-Origin', origin)
+            self.send_header('Access-Control-Allow-Headers', 'Content-Type')
+            self.send_header('Access-Control-Max-Age', '600')
+        self.send_header('Vary', 'Origin')
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Connection', 'close')
+        self.close_connection = True
+        self.end_headers()
+        self.wfile.write(body)
 
     def to_site(self, head):
         """The game lives on its own website: send the visitor there, keeping ?room=CODE."""
@@ -596,7 +750,7 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 def main():
-    global allowed_origins, trust_proxy, ip_header, site_url
+    global allowed_origins, trust_proxy, ip_header, site_url, cloud, admin_key, own_url
     ap = argparse.ArgumentParser(description='Textscape online server (multiplayer rooms).')
     ap.add_argument('--port', type=int, default=int(os.environ.get('PORT') or 7878), help='port (default 7878, or $PORT)')
     ap.add_argument('--bind', default=os.environ.get('BIND') or '0.0.0.0', help='address to listen on (default: all)')
@@ -609,6 +763,10 @@ def main():
                     help="take players' addresses from the last X-Forwarded-For entry (or TRUST_PROXY=1)")
     ap.add_argument('--site', default=os.environ.get('SITE_URL') or '',
                     help="the game's own website: the front page sends visitors there (or SITE_URL)")
+    ap.add_argument('--cloud', default=os.environ.get('CLOUD_DIR') or '', metavar='FOLDER',
+                    help='turn on cloud saves (cloud.py) and keep them in this folder (or CLOUD_DIR)')
+    ap.add_argument('--cloud-url', default=os.environ.get('CLOUD_URL') or '',
+                    help="this server's own public address, for --cloud and for admins' orders (or CLOUD_URL)")
     args = ap.parse_args()
     if args.origins.strip():
         allowed_origins = {o.strip().rstrip('/') for o in args.origins.split(',') if o.strip()}
@@ -618,6 +776,18 @@ def main():
     if site_url and not re.match(r'^https?://[^\s?#]+$', site_url):
         print('--site / SITE_URL must be a web address like https://you.github.io/game/ (no ? or #)')
         return 1
+    if args.cloud:
+        from cloud import Cloud
+        try:
+            cloud = Cloud(args.cloud, args.cloud_url.strip(), site_url, allowed_origins, log)
+        except (ValueError, OSError) as e:
+            print('Cloud saves: %s' % e)
+            return 1
+    own_url = args.cloud_url.strip().rstrip('/')
+    in_game, here = os.environ.get('CLOUD_KEY') or key_in_game(), cloud.signer.public if cloud else ''
+    admin_key = key_number(here or in_game)
+    if here and here != in_game:
+        log('the game has another CLOUD_KEY (js/config.js) than this server. Its owner needs this one: ' + here)
 
     ThreadingHTTPServer.daemon_threads = True
     try:
@@ -627,7 +797,7 @@ def main():
         print('Is the server already running? Or pick another port: python3 server.py --port 7879')
         return 1
     threading.Thread(target=keepalive, daemon=True).start()
-    log('Textscape server running on port %d' % args.port)
+    log('Textscape server running on port %d%s' % (args.port, ', with cloud saves' if cloud else ''))
     if not os.environ.get('RENDER'):
         print('  Play on this computer: http://localhost:%d' % args.port +
               ('  (sends you to %s)' % site_url if site_url else ''))

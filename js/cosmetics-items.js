@@ -7,6 +7,8 @@
 // ('quicksilver' was a trail in 1.11, 'cursor' a look in 2.0: never use those ids again.)
 //
 // { id, slot, name, desc, unlock, price, ... }
+//  - grant: 'tester' or 'admin' instead of both: comes with the Discord login, and other players see it only
+//    with a signed pass (js/passes.js). The Cosmetics screen hides an admin's from everyone else.
 //  - unlock: the id of the achievement that earns it; price: collectibles it costs in the shop.
 //    Never both. Neither (unlock: null, no price): free. was: a retired achievement (G.RETIRED) that gave
 //    it before: whoever has that one keeps the item.
@@ -261,6 +263,33 @@ G.COSMETICS = (function () {
     }
   }
 
+  // the testers' magnifying glass: held out in front of you, looking around; a glint runs over the glass
+  const glass = [{ ch: '/', x: 0, y: 0, s: 0.5, r: 0, color: '#b98a5a' }, { ch: 'O', x: 0, y: 0, s: 0.78, r: 0 }, { ch: "'", x: 0, y: 0, s: 0.5, color: WHITE, a: 0 }];
+  const GLASS = { k: 190, c: 12, gain: 0.02, side: 1.8, up: 1.6, down: 1.2 };
+  function magnifier(put, t, b) {
+    const g = lag(b, 'glass', GLASS), s = b.side, look = Math.sin(t * 1.3) * 0.7;   // (it searches, up and down)
+    const x = s * 6.2 + g.x, y = -5.4 + look + g.y;
+    glass[0].ch = s < 0 ? '\\' : '/'; glass[0].x = x - s * 2; glass[0].y = y + 2.5; glass[0].k = -g.x * 0.08;
+    glass[1].x = x; glass[1].y = y;
+    glass[2].a = Math.max(0, Math.sin(t * 1.9)) ** 4; glass[2].x = x - 0.6; glass[2].y = y + 0.6;
+    for (const q of glass) put(q);
+  }
+  // the admins' hammer: carried over the shoulder; it swings down when you dash
+  const hammer = [{ ch: '|', x: 0, y: 0, s: 0.72, r: 0, color: '#b98a5a' }, { ch: '#', x: 0, y: 0, s: 0.72, r: 0 }, { ch: '#', x: 0, y: 0, s: 0.72, r: 0 }];
+  const HAMMER = { k: 150, c: 10, gain: 0.02, side: 1.6, up: 1.4, down: 0.8 };
+  function banhammer(put, t, b) {
+    const g = lag(b, 'hammer', HAMMER), s = b.side, m = b.m, to = b.dash ? 78 : -38;   // degrees from upright, toward the front
+    m.at = m.at == null ? to : m.at + (to - m.at) * (1 - Math.exp(-(b.dash ? 34 : 9) * b.dt));
+    const deg = m.at + Math.sin(t * 2) * 2 - g.y * 7, a = deg * Math.PI / 180, dx = Math.sin(a) * s, dy = -Math.cos(a) * FLAT;
+    const hx = -s * 2.6 + g.x * 0.3, hy = -3.2;                // the hand
+    const [stick, h1, h2] = hammer;
+    stick.x = hx + dx * 3.2; stick.y = hy + dy * 3.2; stick.r = deg * s;
+    const cx = hx + dx * 7.4, cy = hy + dy * 7.4;              // the head, across the stick
+    h1.x = cx - dy / FLAT * 1.7; h1.y = cy + dx * 1.7 * FLAT; h2.x = cx + dy / FLAT * 1.7; h2.y = cy - dx * 1.7 * FLAT;
+    h1.r = h2.r = deg * s;
+    for (const q of hammer) put(q);
+  }
+
   // ---------- the golden wings (gold on every level) ----------
   // Two fans of curved feathers that breathe a little and have a glint run through them. No physics (the
   // user found it awful): they keep their shape. They grow out of the @'s back, so they
@@ -389,6 +418,8 @@ G.COSMETICS = (function () {
     { id: 'hotfix', slot: 'look', name: 'Hotfix', desc: 'Good enough for now.', unlock: null, price: 3, mirror: true,
       // a plaster, stuck on at an angle
       parts: [[-1.5, '#e3a578'], [1.5, '#e3a578'], [0, '#fff0de']].flatMap(([d, color]) => ['=', '-'].map(ch => ({ ch, x: 1.4 + d * 0.86, y: -6 - d * 0.5 * FLAT, s: 0.56, r: -30, color }))) },
+    { id: 'magnifier', slot: 'look', name: 'Magnifier', desc: 'Found it. Filed it. Next.', unlock: null, grant: 'tester', top: 0, draw: magnifier },
+    { id: 'banhammer', slot: 'look', name: 'Ban Hammer', desc: 'Handle with care. Or do not.', unlock: null, grant: 'admin', top: 6, draw: banhammer },
 
     // ---------- death effects ----------
     { id: 'classic', slot: 'death', name: 'Classic', desc: 'A burst of @s.', unlock: null,
@@ -634,6 +665,19 @@ G.COSMETICS = (function () {
         }
         ring(fx, x, y, 8, 70, { drag: 5, life: 0.35, chars: ['+', '.'], color: WHITE });
       } },
+    { id: 'kill9', slot: 'death', name: 'Kill Dash 9', desc: 'No goodbyes, no cleanup.', unlock: null, grant: 'admin',
+      burst(fx, x, y, col) {
+        const word = 'kill -9', slot = 0.03, slots = 13;   // typed fast; all of it goes at once, with Enter
+        for (let i = 0; i < word.length; i++) {
+          const chars = [];
+          for (let j = 0; j < slots; j++) chars.push(j < i ? ' ' : word[i]);
+          if (word[i] !== ' ') fx.add({ x: x + (i - 3) * 7, y: y - 2, ch: chars[0], chars, life: slot * slots, color: i > 4 ? '#ff9f43' : WHITE, fade: false });
+        }
+        for (let i = 0; i < 12; i++) {                   // everything it was made of leaves at once
+          const a = (i / 12) * TAU;
+          fx.add(after({ x, y, vx: Math.cos(a) * 95, vy: Math.sin(a) * 95 * FLAT, drag: 2.2, color: i % 3 ? col.look : '#ff9f43' }, 0.36, 0.42, i % 3 ? ['@', '@', '0', '.'] : ['9', '9', '9', '.']));
+        }
+      } },
 
     // ---------- dash trails ----------
     // (echo has no function: the engine's own fading copies of your @ are what you get without one)
@@ -810,6 +854,10 @@ G.COSMETICS = (function () {
         s.n = 0; s.word = SOUNDS[s.turn++ % SOUNDS.length];
         const [ux, uy] = heading(dx, dy);
         for (let k = -1; k <= 1; k++) fx.add(mini(0.7, { x: x - ux * 4, y: y - uy * 4, vx: -ux * 60 - uy * k * 45, vy: -uy * 60 + ux * k * 45 * FLAT, drag: 5, life: 0.3, chars: [stroke(dx, dy), '.'], color: col.look }));
+      } },
+    { id: 'eureka', slot: 'trail', name: 'Found One', desc: 'What is that? Oh. A bug!', unlock: null, grant: 'tester',
+      trail(fx, p, col, i) {                             // question marks that find their answer
+        fx.add(mini(1.1, { x: p.x, y: p.y + (i % 2 ? 3 : -3), vy: -6, life: 0.6, chars: ['?', '?', '?', '!', '!'], color: i % 2 ? col.look : '#ffd84d' }));
       } },
 
     // ---------- respawn effects ----------

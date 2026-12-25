@@ -77,11 +77,15 @@ G.Cosmetics = (function () {
     return items().find(c => c.id === id && (!slot || c.slot === slot)) || null;
   }
   const list = (slot) => items().filter(c => c.slot === slot);
+  // what the Cosmetics screen shows: an admin's things only to admins, a tester's while there is a login to get them
+  const shown = (slot) => list(slot).filter(c => !c.grant || owned(c) || (c.grant === 'tester' && !!G.Cloud && G.Cloud.available()));
+  const special = () => Object.keys(SLOTS).some(s => { const c = equipped(s); return !!c && !!c.grant; });
   const fallback = (slot) => list(slot)[0] || null;
   const item = (c) => (typeof c === 'string' ? get(c) : c) || null;
 
   // ---------- owning and the shop ----------
-  // An item is free, earned (unlock: an achievement; was: a retired one that gave it) or bought (price: collectibles).
+  // An item is free, earned (unlock: an achievement; was: a retired one that gave it), bought (price: collectibles)
+  // or given (grant: 'tester' or 'admin', from the Discord login: js/cloud.js).
   function price(c) {
     const it = item(c);
     return it && it.price > 0 && isFinite(it.price) ? it.price : 0;
@@ -89,6 +93,7 @@ G.Cosmetics = (function () {
   function owned(c) {
     const it = item(c);
     if (!it) return false;
+    if (it.grant) return !!G.Cloud && G.Passes.allowed(it.grant, ['tester', 'admin'].filter(G.Cloud.has));
     return price(it) ? has(purchases(), it.id) : !it.unlock || earned(it.unlock) || (!!it.was && earned(it.was));
   }
   // Collectibles: what you found in the main levels (not custom ones: they could be made to order)
@@ -166,6 +171,7 @@ G.Cosmetics = (function () {
   // How to get it: "Costs 2 *.", "Locked: Beat every main level ... (3/8).", or how it was got
   function howTo(c) {
     if (!c) return '';
+    if (c.grant) return !owned(c) ? 'Given to testers on our Discord server.' : c.grant === 'tester' ? 'Yours. Thank you for testing!' : 'Yours, admin.';
     const p = price(c), a = c.unlock ? achievement(c.unlock) : null;
     if (owned(c)) return p ? 'Bought.' : !a ? '' : earned(a.id) ? 'Unlocked: ' + a.desc : 'Unlocked in 2.0.';
     if (p) return 'Costs ' + p + ' *.';
@@ -235,18 +241,19 @@ G.Cosmetics = (function () {
     out.s = G.hexColor(G.Settings.dashColor) || G.CFG.COLORS.playerNoDash;
     return out;
   }
-  // ...and what we make of theirs: ids this page doesn't know show as nothing / the default
-  function fromWire(k) {
+  // ...and what we make of theirs: ids this page doesn't know show as nothing / the default, and so do
+  // special ones without a signed pass (grants: what theirs says, js/passes.js)
+  function fromWire(k, grants) {
     if (!k || typeof k !== 'object' || Array.isArray(k)) return null;
     const out = { s: G.hexColor(k.s) };
     for (const slot in WIRE) {
-      const v = k[WIRE[slot]];
-      out[WIRE[slot]] = typeof v === 'string' && v.length <= 20 && get(v, slot) ? v : null;
+      const v = k[WIRE[slot]], c = typeof v === 'string' && v.length <= 20 ? get(v, slot) : null;
+      out[WIRE[slot]] = c && (!c.grant || G.Passes.allowed(c.grant, grants)) ? v : null;
     }
     return out;
   }
   return {
-    get, list, unlocked: owned, owned, earned, price, income, balance, buy,
+    get, list, shown, special, unlocked: owned, owned, earned, price, income, balance, buy,
     check, takeNew, merge, mergeBought, equipped, equip, howTo, lookColor, top,
     death, spawn, trail, dashBurst, dust, wire, fromWire, report, achievement, progress,
     all: () => Object.assign({}, stored()),
