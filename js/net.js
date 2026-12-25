@@ -979,10 +979,10 @@ G.Net = (function () {
       if (G.UI.asking()) return;
       const inp = G.Input.state;
       if (inp.hit.back) { this.leaveTo(); return; }
-      // the chat key, unless the same press also moves or chooses in this menu (e.g. Enter)
-      if (inp.hit.chat && N.connected && !inp.hit.confirm && !inp.rep.mUp && !inp.rep.mDown && !inp.rep.mLeft && !inp.rep.mRight) {
-        N.chatPrompt();
-        return;
+      // the chat key and an admin's, unless the same press also moves or chooses in this menu (e.g. Enter)
+      if (!inp.hit.confirm && !inp.rep.mUp && !inp.rep.mDown && !inp.rep.mLeft && !inp.rep.mRight) {
+        if (inp.hit.chat && N.connected) { N.chatPrompt(); return; }
+        if (G.Admin.key({ back: 'multi', multiBack: this.back })) return;
       }
       const items = this.items();
       let i = items.findIndex(it => it.key === this.sel);

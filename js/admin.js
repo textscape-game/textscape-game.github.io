@@ -1,6 +1,6 @@
 'use strict';
-// The admin panel ("admin abuse"): from the pause menu and the Multiplayer screen, for whoever is logged in
-// with the Owner role on Textscape's Discord server (G.Cloud.has('admin')). What it does needs the cloud
+// The admin panel ("admin abuse"): from the pause menu, the Multiplayer screen or with its key (P), for whoever is
+// logged in with the Owner role on Textscape's Discord server (G.Cloud.has('admin')). What it does needs the cloud
 // server's signature each time, so hiding the panel isn't what protects it.
 //   This game      effects, launches, big letters: js/passes.js. Any game you are in, also peer-to-peer
 //   Everyone       one line of text in every game on the online servers
@@ -40,6 +40,7 @@
   const scene = {
     enter(arg) {
       this.back = arg.back || 'title'; this.multiBack = arg.multiBack || 'title';
+      this.quick = !!arg.quick;          // opened with the key while playing: back into the level, not to the pause menu
       this.msg = ''; this.confirm = ''; this.t = 0;
       this.games = this.games || []; this.gamesT = -1e9; this.loading = false;
       this.chosen = null;                // the public game that is open: { code, url, players: [[id, name]] or null }
@@ -51,7 +52,10 @@
         { label: 'Back', action: () => this.leaveTo() },
       ], open);
     },
-    leaveTo() { G.Game.setScene(this.back, this.back === 'multi' ? { back: this.multiBack } : {}); },
+    leaveTo() {
+      if (this.quick) G.Game.setScene('play', { resume: true });
+      else G.Game.setScene(this.back, this.back === 'multi' ? { back: this.multiBack } : {});
+    },
     say(text) { this.msg = text; },
     // p: a promise; it ends with a line, or with what went wrong
     job(p, server) {
@@ -155,7 +159,7 @@
     update() {
       this.t += CFG.DT;
       if (G.UI.asking()) return;
-      if (G.Input.state.hit.back) { this.leaveTo(); return; }
+      if (G.Input.state.hit.back || G.Input.state.hit.admin) { this.leaveTo(); return; }   // (its key closes it too)
       if (!G.Cloud.has('admin')) { this.leaveTo(); return; }       // (the login ended)
       const before = this.menu.sel;
       this.menu.update();
@@ -176,4 +180,12 @@
     },
   };
   G.Game.register('admin', scene);
+  // The panel's key, asked by the level, the pause menu and the Multiplayer screen. arg: for enter(), above.
+  G.Admin = {
+    key(arg) {
+      if (!G.Input.state.hit.admin || !G.Cloud.has('admin')) return false;
+      G.Game.setScene('admin', arg);
+      return true;
+    },
+  };
 })();

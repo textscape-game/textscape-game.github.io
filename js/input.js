@@ -164,8 +164,10 @@ G.Input = (function () {
 G.Binds = (function () {
   const CFG = G.CFG;
   const ACTIONS = Object.keys(CFG.DEFAULT_BINDS);
-  const LABEL = { left: 'Left', right: 'Right', up: 'Up', down: 'Down', jump: 'Jump', dash: 'Dash', grab: 'Grab', retry: 'Retry room', chat: 'Chat' };
+  const LABEL = { left: 'Left', right: 'Right', up: 'Up', down: 'Down', jump: 'Jump', dash: 'Dash', grab: 'Grab', retry: 'Retry room', chat: 'Chat', admin: 'Admin panel' };
   const FIXED_LABEL = { pause: 'Pause', debug: 'Debug view', prevRoom: 'Room skip', nextRoom: 'Room skip' };
+  // the ones this player can use: the admin panel's key is an admin's only (for others it clashes with nothing)
+  const usable = () => ACTIONS.filter(a => a !== 'admin' || (!!G.Cloud && G.Cloud.has('admin')));
   let binds = null;
   let used = null;   // the keys you used last (see noteKey): { move: slot, jump: code, dash: code, ... }
 
@@ -203,7 +205,7 @@ G.Binds = (function () {
     const out = [];
     const mine = expandOne(code);
     const same = (c) => expandOne(c).some(x => mine.includes(x));
-    for (const a of ACTIONS) if (a !== exceptAction && get()[a].some(same)) out.push(LABEL[a]);
+    for (const a of usable()) if (a !== exceptAction && get()[a].some(same)) out.push(LABEL[a]);
     for (const a in CFG.FIXED_KEYS) if (CFG.FIXED_KEYS[a].some(same) && !out.includes(FIXED_LABEL[a])) out.push(FIXED_LABEL[a]);
     return out;
   }
@@ -211,8 +213,8 @@ G.Binds = (function () {
   // All conflicts: [{ code, actions: [labels] }], plus actions left without any key.
   function conflicts() {
     const seen = new Map();
-    const b = get();
-    for (const a of ACTIONS) {
+    const b = get(), mine = usable();
+    for (const a of mine) {
       for (const c of b[a]) {
         for (const x of expandOne(c)) {
           if (!seen.has(x)) seen.set(x, { code: c, actions: [] });
@@ -231,7 +233,7 @@ G.Binds = (function () {
     for (const e of seen.values()) {
       if (e.actions.length > 1 && !done.has(e.code)) { done.add(e.code); list.push(e); }
     }
-    const unbound = ACTIONS.filter(a => b[a].length === 0).map(a => LABEL[a]);
+    const unbound = mine.filter(a => b[a].length === 0).map(a => LABEL[a]);
     return { list, unbound };
   }
   // First key of an action, for hints ("C jump").
@@ -252,7 +254,7 @@ G.Binds = (function () {
   function noteKey(code) {
     const b = get(), u = usedKeys();
     let changed = false;
-    for (const a of ACTIONS) {
+    for (const a of usable()) {
       const i = b[a].findIndex(c => expandOne(c).includes(code));
       if (i < 0) continue;
       if (a === 'left' || a === 'right') { if (u.move !== i) { u.move = i; changed = true; } }
@@ -275,5 +277,5 @@ G.Binds = (function () {
     return codes.map(G.Input.keyName).join(codes.every(c => G.Input.keyName(c).length === 1) ? '' : '/');
   }
 
-  return { ACTIONS, LABEL, load, save, get, set, reset, replace, usesOf, conflicts, first, defaults, sanitize, noteKey, shown, moveKeys };
+  return { ACTIONS, LABEL, usable, load, save, get, set, reset, replace, usesOf, conflicts, first, defaults, sanitize, noteKey, shown, moveKeys };
 })();

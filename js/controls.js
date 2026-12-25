@@ -6,15 +6,18 @@
   const CFG = G.CFG, K = CFG.COLORS, ROWS = CFG.SCREEN_ROWS;
   const R = () => G.Render;
   const SLOTS = CFG.BIND_SLOTS;
-  const ACTIONS = G.Binds.ACTIONS;
+  let ACTIONS = G.Binds.ACTIONS;         // (enter: only the ones this player can use)
   const FIXED = [['Pause / back', 'Esc'], ['Debug view', 'F1'], ['Room skip', '[ and ]']];
-  const COL_NAME = 6, COL_KEY = 20, KEY_W = 10, TOP = 4;
-  const RESET_ROW = ACTIONS.length, BACK_ROW = ACTIONS.length + 1;
+  const COL_NAME = 6, COL_KEY = 20, KEY_W = 10;
+  let TOP = 4, RESET_ROW = 0, BACK_ROW = 0;
   const screenRow = (r) => (r < ACTIONS.length ? TOP + r : TOP + ACTIONS.length + FIXED.length + 2 + (r - ACTIONS.length));
 
   const scene = {
     enter(arg) {
       this.back = arg.back || 'title';
+      ACTIONS = G.Binds.usable();
+      TOP = ACTIONS.length > 9 ? 3 : 4;     // (an admin's extra row: all one up, or Back runs into the messages)
+      RESET_ROW = ACTIONS.length; BACK_ROW = ACTIONS.length + 1;
       this.row = 0; this.slot = 0;
       this.waiting = null;
       this.t = 0;
@@ -91,8 +94,8 @@
     draw() {
       const r = R();
       r.titleCenter(1, 'CONTROLS');
-      r.text(COL_NAME, 3, 'action', K.textDim);
-      for (let s = 0; s < SLOTS; s++) r.text(COL_KEY + s * KEY_W, 3, 'key ' + (s + 1), K.textDim);
+      r.text(COL_NAME, TOP - 1, 'action', K.textDim);
+      for (let s = 0; s < SLOTS; s++) r.text(COL_KEY + s * KEY_W, TOP - 1, 'key ' + (s + 1), K.textDim);
       const binds = G.Binds.get();
       ACTIONS.forEach((a, i) => {
         const row = screenRow(i), sel = this.row === i;

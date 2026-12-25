@@ -849,6 +849,7 @@
     },
     update() {
       if (I().hit.pause) { G.Game.setScene('play', { resume: true }); return; }
+      if (G.Admin.key({ back: 'pause' })) return;
       this.menu.update();
     },
     draw() {

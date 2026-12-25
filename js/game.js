@@ -248,6 +248,7 @@ G.Play = (function () {
       G.Game.setScene('pause');
       return;
     }
+    if (G.Admin.key({ back: 'pause', quick: true })) return;   // (an admin's key: the panel, and straight back here)
     if (inp.hit.debug) S.debug = !S.debug;
     for (const ev of inp.events) if (!ev.repeat) G.Binds.noteKey(ev.code);   // the bar shows the keys you use
     if (inp.hit.chat && G.Net && G.Net.connected && !(S.mode && S.mode.busy && S.mode.busy(S))) G.Net.chatPrompt();
