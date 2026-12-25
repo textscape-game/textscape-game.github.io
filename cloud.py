@@ -69,6 +69,10 @@ CODE_WAITS = (60, 300, 900)     # ...longer each time
 CODE_FORGET = 3600              # an hour without a wrong one: all forgotten
 MAX_TEXT = 60                   # letters in an admin's big text or message
 ORDER_WITHIN = 30               # seconds an order for a server is good for
+MAX_BLOCKS, MAX_SETTINGS = 8, 6 # an admin's move: blocks in it, and settings of each
+MAX_TARGETS = 16                # players it can name
+MAX_MOVE = 700                  # letters of a move as JSON (browsers read papers up to 1000)
+BLOCK_NAME = re.compile(r'[a-z]{1,12}')
 PACKED = re.compile(r'[rj]\.[A-Za-z0-9_-]+')
 RANDOM = re.compile(r'[A-Za-z0-9_-]{43}')   # 32 bytes as base64url
 
@@ -661,7 +665,10 @@ class Cloud:
 
     @classmethod
     def game_order(cls, do):
-        """on: the effects from now on ({}: none); launch: a player's number, 0 = everyone; text: in big letters."""
+        """move: a list of blocks, see below. From before there were moves (older pages still send them):
+        on: the effects from now on ({}: none); launch: a player's number, 0 = everyone; text: in big letters."""
+        if 'move' in do:
+            return cls.move(do)
         if 'text' in do:
             return {'text': cls.text(do['text'])}
         if type(do.get('launch')) is int and 0 <= do['launch'] < 1e9:
@@ -676,6 +683,40 @@ class Cloud:
                 out[name] = round(v, 2)
         out.update((name, True) for name in ('dashes', 'stamina', 'invincible') if on.get(name) is True)
         return {'on': out}
+
+    @classmethod
+    def move(cls, do):
+        """{ move: [[name, { setting: a number, true, or text: words }], ...], to: [players' numbers] }
+        (without to: everyone). Only the shape is checked. What a block does, and how far its settings may
+        go, is in the players' own browsers (js/moves.js): so a new move or block needs nothing new here."""
+        move, to = do['move'], do.get('to')
+        if not (isinstance(move, list) and 0 < len(move) <= MAX_BLOCKS):
+            raise No(400, 'what')
+        out = []
+        for b in move:
+            if not (isinstance(b, list) and len(b) == 2 and isinstance(b[0], str) and BLOCK_NAME.fullmatch(b[0])
+                    and isinstance(b[1], dict) and len(b[1]) <= MAX_SETTINGS):
+                raise No(400, 'what')
+            settings = {}
+            for k, v in b[1].items():
+                if k == 'text':
+                    v = cls.text(v)
+                elif type(v) in (int, float) and -1e6 <= v <= 1e6:      # (NaN isn't)
+                    v = round(v, 2)
+                elif v is not True:
+                    raise No(400, 'what')
+                if not BLOCK_NAME.fullmatch(k):
+                    raise No(400, 'what')
+                settings[k] = v
+            out.append([b[0], settings])
+        order = {'move': out}
+        if to is not None:
+            if not (isinstance(to, list) and 0 < len(to) <= MAX_TARGETS and all(type(i) is int and 0 < i < 1e9 for i in to)):
+                raise No(400, 'what')
+            order['to'] = to
+        if len(json.dumps(order, separators=(',', ':'))) > MAX_MOVE:
+            raise No(400, 'what')
+        return order
 
 
 def main(args):

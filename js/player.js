@@ -445,11 +445,29 @@
       this.sx = 0.6; this.sy = 1.5;
     }
 
-    // An admin's launch (js/passes.js): a big spring from wherever you are.
-    launched(world) {
+    // An admin's launch (js/passes.js): a spring from wherever you are, that way (deg: 0 right, 90 up,
+    // 180 left, 270 down) and that strong (1: like a real one). Without them: a big one, up and somewhere.
+    launched(world, deg, force) {
       this.springBounce(world);
-      this.vy = this.varJumpSpeed = -P.SPRING_SPEED * 1.5;
-      this.vx = (Math.random() < 0.5 ? -1 : 1) * P.MAX_RUN * (1 + Math.random());
+      if (deg == null) {
+        this.vy = this.varJumpSpeed = -P.SPRING_SPEED * 1.5;
+        this.vx = (Math.random() < 0.5 ? -1 : 1) * P.MAX_RUN * (1 + Math.random());
+        return;
+      }
+      const a = deg * Math.PI / 180, v = P.SPRING_SPEED * force;
+      this.vx = Math.cos(a) * v;
+      this.vy = this.varJumpSpeed = -Math.sin(a) * v;
+      if (this.vy >= 0) { this.varJumpTimer = 0; this.autoJump = false; }
+      // (it carries: as if you ran that way until it is spent, or the friction would stop you at once)
+      this.forceMoveX = Math.sign(Math.round(this.vx));
+      this.forceMoveTimer = Math.min(0.7, Math.max(0, Math.abs(this.vx) - P.MAX_RUN) / P.RUN_REDUCE);
+    }
+
+    // An admin's freeze: you hang where you are, for as long as this is called instead of update().
+    hang() {
+      this.vx = this.vy = 0; this.dashTimer = 0; this.slide = false; this.varJumpTimer = 0;
+      this.jumpBuffer = this.dashBuffer = 0;
+      if (this.state === 'dash') this.state = 'normal';
     }
 
     // Can a side spring throw you that way? Not twice at once: two of them on one wall count as one.

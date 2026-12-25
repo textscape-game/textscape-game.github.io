@@ -197,7 +197,10 @@ G.CFG = {
     grab: ['KeyZ', 'KeyL', 'Shift'],
     retry: ['KeyR'],
     chat: ['KeyT', 'Enter'],   // only does something while in an online game
-    admin: ['KeyP'],           // the admin panel: only for admins (js/admin.js), nobody else sees this row
+    // Only for admins (js/admin.js), on a page of their own; nobody else sees them:
+    admin: ['KeyP'],           // the admin panel
+    hammer: ['KeyH'], hammerdo: ['KeyB'], who: ['KeyG'],
+    move1: ['Digit7'], move2: ['Digit8'], move3: ['Digit9'], move4: ['Digit0'],
   },
   BIND_SLOTS: 3,
   // Keys that cannot be rebound.

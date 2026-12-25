@@ -164,10 +164,13 @@ G.Input = (function () {
 G.Binds = (function () {
   const CFG = G.CFG;
   const ACTIONS = Object.keys(CFG.DEFAULT_BINDS);
-  const LABEL = { left: 'Left', right: 'Right', up: 'Up', down: 'Down', jump: 'Jump', dash: 'Dash', grab: 'Grab', retry: 'Retry room', chat: 'Chat', admin: 'Admin panel' };
+  const LABEL = { left: 'Left', right: 'Right', up: 'Up', down: 'Down', jump: 'Jump', dash: 'Dash', grab: 'Grab', retry: 'Retry room', chat: 'Chat',
+    admin: 'Admin panel', hammer: 'Ban Hammer', hammerdo: 'What it does', who: 'Next target', move1: 'Move 1', move2: 'Move 2', move3: 'Move 3', move4: 'Move 4' };
+  const ADMIN = ['admin', 'hammer', 'hammerdo', 'who', 'move1', 'move2', 'move3', 'move4'];
   const FIXED_LABEL = { pause: 'Pause', debug: 'Debug view', prevRoom: 'Room skip', nextRoom: 'Room skip' };
-  // the ones this player can use: the admin panel's key is an admin's only (for others it clashes with nothing)
-  const usable = () => ACTIONS.filter(a => a !== 'admin' || (!!G.Cloud && G.Cloud.has('admin')));
+  // the ones this player can use: some are an admin's only (for others they clash with nothing)
+  const usable = () => (G.Cloud && G.Cloud.has('admin') ? ACTIONS : PLAIN);
+  const PLAIN = ACTIONS.filter(a => !ADMIN.includes(a));
   let binds = null;
   let used = null;   // the keys you used last (see noteKey): { move: slot, jump: code, dash: code, ... }
 
@@ -197,7 +200,11 @@ G.Binds = (function () {
     b[action] = list.filter((c, i) => list.indexOf(c) === i).slice(0, CFG.BIND_SLOTS);
     save();
   }
-  function reset() { binds = defaults(); save(); used = {}; G.Store.set('keysused', used); }   // (and the keys you used)
+  // all of them, or only these actions
+  function reset(only) {
+    if (only) { for (const a of only) get()[a] = defaults()[a]; save(); return; }
+    binds = defaults(); save(); used = {}; G.Store.set('keysused', used);   // (and the keys you used)
+  }
   function replace(b) { binds = sanitize(b, get()); save(); }   // a settings file was imported
 
   // Where else is this code used? Returns labels of the other actions / fixed keys.
@@ -277,5 +284,5 @@ G.Binds = (function () {
     return codes.map(G.Input.keyName).join(codes.every(c => G.Input.keyName(c).length === 1) ? '' : '/');
   }
 
-  return { ACTIONS, LABEL, usable, load, save, get, set, reset, replace, usesOf, conflicts, first, defaults, sanitize, noteKey, shown, moveKeys };
+  return { ACTIONS, PLAIN, ADMIN, LABEL, usable, load, save, get, set, reset, replace, usesOf, conflicts, first, defaults, sanitize, noteKey, shown, moveKeys };
 })();

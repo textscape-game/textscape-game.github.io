@@ -579,6 +579,8 @@ G.Net = (function () {
     else { muted.add(p.id); say('muted ' + p.name + ": you won't see their chat or ghost", K.textDim); }
   }
   const isMuted = (p) => muted.has(p.id);
+  // out of the game, for a reason in NOPE (an admin's kick where no server can do it: js/passes.js)
+  function sentOut(why) { stop(NOPE[why]()); say('an admin removed you from the game', K.warn); }
   // The host can take a player out of the game. The room (server.py, p2p.js) checks who asks.
   const iHost = () => status === 'on' && !!room && room.host > 0 && room.host === myId;
   function kick(p) { if (iHost()) send({ t: 'kick', to: p.id }); }
@@ -680,6 +682,7 @@ G.Net = (function () {
     const p = players.get(m.id);
     if (!p) return;
     if (m.k === 'pass' || m.k === 'order') { if (G.Passes) G.Passes.onEvent(m, p); return; }   // signed: js/passes.js
+    if (m.k === 'swing') { G.Hammer.onEvent(m, p); return; }   // the Ban Hammer: js/hammer.js
     if (m.k !== 'finish') { if (G.Party) G.Party.onEvent(m, p); return; }   // emotes, races (js/party.js)
     say(p.name + ' finished ' + (hiddenLevel(p.lv) ? 'something secret' : cleanText(m.ln, 26)) + ' in ' + G.fmtTime(+m.time) + (m.assisted ? ' (assist)' : ''), p.color, 8);
   }
@@ -876,7 +879,7 @@ G.Net = (function () {
 
   return {
     conf, setName, hostKind, setHostKind, p2pOk, lookChanged, myColor, host, join, leave, tick, othersIn, levelKey,
-    event, chatPrompt, goTo, customLevel, askFor, where, say, drawFeed, drawHud, statusText, mute, isMuted, iHost, kick, recordFx,
+    event, chatPrompt, goTo, customLevel, askFor, where, say, drawFeed, drawHud, statusText, mute, isMuted, iHost, kick, sentOut, recordFx,
     isHost: (p) => !!(room && room.host && p && p.id === room.host),   // (peer-to-peer: the host always has id 1)
     server, refreshGames, gamesText, inviteLink, copyInvite, official, p2pPrefix,
     servers, choices, picked, pickServer, serverName,

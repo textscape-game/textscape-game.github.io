@@ -1,23 +1,27 @@
 'use strict';
 // Options > Controls: change the keys. Every action has up to CFG.BIND_SLOTS keys.
 // A key used by two things is allowed (some people like that), but it is shown in red
-// with a warning, so a clash never goes unnoticed.
+// with a warning, so a clash never goes unnoticed. An admin's own keys are a second page of it
+// (enter: { page: 'admin' }), opened from here and from the admin panel.
 (function () {
   const CFG = G.CFG, K = CFG.COLORS, ROWS = CFG.SCREEN_ROWS;
   const R = () => G.Render;
   const SLOTS = CFG.BIND_SLOTS;
-  let ACTIONS = G.Binds.ACTIONS;         // (enter: only the ones this player can use)
+  let ACTIONS = G.Binds.PLAIN;           // the page's rows
   const FIXED = [['Pause / back', 'Esc'], ['Debug view', 'F1'], ['Room skip', '[ and ]']];
-  const COL_NAME = 6, COL_KEY = 20, KEY_W = 10;
-  let TOP = 4, RESET_ROW = 0, BACK_ROW = 0;
-  const screenRow = (r) => (r < ACTIONS.length ? TOP + r : TOP + ACTIONS.length + FIXED.length + 2 + (r - ACTIONS.length));
+  const COL_NAME = 6, COL_KEY = 20, KEY_W = 10, TOP = 4;
+  let MORE_ROW = -1, RESET_ROW = 0, BACK_ROW = 0;   // (MORE_ROW: to the admin's page, -1: not here)
+  const screenRow = (r) => (r < ACTIONS.length ? TOP + r : BOTTOM + r - BACK_ROW);
+  const BOTTOM = TOP + G.Binds.PLAIN.length + FIXED.length + 3;   // Back's row on the screen
 
   const scene = {
     enter(arg) {
       this.back = arg.back || 'title';
-      ACTIONS = G.Binds.usable();
-      TOP = ACTIONS.length > 9 ? 3 : 4;     // (an admin's extra row: all one up, or Back runs into the messages)
-      RESET_ROW = ACTIONS.length; BACK_ROW = ACTIONS.length + 1;
+      this.page = arg.page === 'admin' ? 'admin' : '';
+      this.ret = arg.ret || null;          // the admin's page: [scene, arg] to go back to (else the first page)
+      ACTIONS = this.page ? G.Binds.ADMIN : G.Binds.PLAIN;
+      MORE_ROW = !this.page && G.Binds.usable().includes('admin') ? ACTIONS.length : -1;
+      RESET_ROW = ACTIONS.length + (MORE_ROW < 0 ? 0 : 1); BACK_ROW = RESET_ROW + 1;
       this.row = 0; this.slot = 0;
       this.waiting = null;
       this.t = 0;
@@ -25,7 +29,11 @@
     },
     leave() { G.Input.cancelCapture(); this.waiting = null; },
     say(m, color) { this.msg = m; this.msgColor = color || K.textDim; },
-    exit() { G.Game.setScene('options', { back: this.back }); },
+    exit() {
+      if (this.ret) G.Game.setScene(this.ret[0], this.ret[1]);
+      else if (this.page) G.Game.setScene('controls', { back: this.back });
+      else G.Game.setScene('options', { back: this.back });
+    },
 
     startCapture() {
       const action = ACTIONS[this.row];
@@ -74,7 +82,7 @@
           return;
         }
       }
-      const n = ACTIONS.length + 2;
+      const n = BACK_ROW + 1;
       if (inp.rep.mUp) this.row = (this.row + n - 1) % n;
       if (inp.rep.mDown) this.row = (this.row + 1) % n;
       if (this.row < ACTIONS.length) {
@@ -86,16 +94,17 @@
       }
       if (inp.hit.confirm) {
         if (this.row < ACTIONS.length) this.startCapture();
-        else if (this.row === RESET_ROW) { G.Binds.reset(); this.slot = 0; this.say('All keys are back to the defaults.', K.good); }
+        else if (this.row === MORE_ROW) G.Game.setScene('controls', { back: this.back, page: 'admin' });
+        else if (this.row === RESET_ROW) { G.Binds.reset(this.page ? ACTIONS : null); this.slot = 0; this.say((this.page ? 'These' : 'All') + ' keys are back to the defaults.', K.good); }
         else this.exit();
       }
     },
 
     draw() {
       const r = R();
-      r.titleCenter(1, 'CONTROLS');
-      r.text(COL_NAME, TOP - 1, 'action', K.textDim);
-      for (let s = 0; s < SLOTS; s++) r.text(COL_KEY + s * KEY_W, TOP - 1, 'key ' + (s + 1), K.textDim);
+      r.titleCenter(1, this.page ? 'ADMIN KEYS' : 'CONTROLS');
+      r.text(COL_NAME, 3, 'action', K.textDim);
+      for (let s = 0; s < SLOTS; s++) r.text(COL_KEY + s * KEY_W, 3, 'key ' + (s + 1), K.textDim);
       const binds = G.Binds.get();
       ACTIONS.forEach((a, i) => {
         const row = screenRow(i), sel = this.row === i;
@@ -125,12 +134,14 @@
         }
         if (keys.length === 0) r.text(COL_KEY + SLOTS * KEY_W - 2, row, '!', K.error);
       });
-      FIXED.forEach(([name, keys], i) => {
+      if (this.page) r.text(COL_NAME, TOP + ACTIONS.length + 1, 'Only in online games. Moves: set in the panel.', K.textDim);
+      else FIXED.forEach(([name, keys], i) => {
         const row = TOP + ACTIONS.length + 1 + i;
         r.text(COL_NAME, row, name, K.textDim);
         r.text(COL_KEY, row, keys + '  (fixed)', K.textDim);
       });
-      [['Reset all to defaults', RESET_ROW], ['Back', BACK_ROW]].forEach(([label, idx]) => {
+      [['Admin keys...', MORE_ROW], [this.page ? 'Reset these to defaults' : 'Reset all to defaults', RESET_ROW], ['Back', BACK_ROW]].forEach(([label, idx]) => {
+        if (idx < 0) return;
         const row = screenRow(idx), sel = this.row === idx;
         r.text(COL_NAME - 2, row, sel ? '>' : ' ', K.accent);
         r.text(COL_NAME, row, label, sel ? K.accent : K.text);

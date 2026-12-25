@@ -249,6 +249,7 @@ G.Play = (function () {
       return;
     }
     if (G.Admin.key({ back: 'pause', quick: true })) return;   // (an admin's key: the panel, and straight back here)
+    G.Admin.play(S);                                          // (and the hammer's and the moves')
     if (inp.hit.debug) S.debug = !S.debug;
     for (const ev of inp.events) if (!ev.repeat) G.Binds.noteKey(ev.code);   // the bar shows the keys you use
     if (inp.hit.chat && G.Net && G.Net.connected && !(S.mode && S.mode.busy && S.mode.busy(S))) G.Net.chatPrompt();
@@ -266,7 +267,7 @@ G.Play = (function () {
     }
     if (S.shake.t > 0) { S.shake.t -= dt; if (S.shake.t <= 0) S.shake.amt = 0; }
 
-    S.world.settings = G.Passes ? G.Passes.rules(rules(), S) : rules();   // (an admin's effects, online)
+    S.world.settings = G.Passes.rules(rules(), S);   // (an admin's effects, online)
     const sdt = dt * S.world.settings.speed;
     const p = S.player;
     if (S.hold > 0) {   // (a countdown)
@@ -294,7 +295,7 @@ G.Play = (function () {
       if (S.player !== p) return;   // (a mode began another run)
     } else {
       if (S.spawnT != null) S.spawnT += sdt;
-      p.update(sdt, inp, S.world);
+      if (G.Passes.frozen()) p.hang(); else p.update(sdt, G.Passes.keys(inp), S.world);   // (an admin's doing, online)
     }
     if (S.near) {
       const at = p.y, list = S.room.objects, near = S.near;
@@ -536,7 +537,7 @@ G.Play = (function () {
   function leave() { G.Stats.flush(); }
 
   return {
-    enter, update, draw, retryRoom, leave, quit, plugins,
+    enter, update, draw, retryRoom, giveUp, leave, quit, plugins,
     // run.assisted: nothing is recorded. own: by the player's own assists; chaos: by an admin's effects,
     // which everyone in the game has (js/passes.js): races and party games rank those runs as usual
     ownAssist: (run) => run.assisted && (run.own || !run.chaos),
