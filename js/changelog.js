@@ -12,6 +12,19 @@
 // Letters like c with a caron show as plain c (the game draws ASCII only).
 G.CHANGELOG = [
   {
+    version: '2.1',
+    date: '2026-12-25',
+    title: '',
+    changes: [
+      'you can log in with Discord now, if you want: Options, Cloud saves & Discord login',
+      'cloud saves: upload your saves and download them on another computer',
+      'a link code logs in a computer without opening Discord, for example at school',
+      'testers on our Discord server get two special cosmetics',
+      'admins can mess with an online game: low gravity, launches and more, mute them to make it stop',
+      'the host can kick players on the Europe server too',
+    ],
+  },
+  {
     version: '2.0.2',
     date: '2026-12-25',
     title: '',

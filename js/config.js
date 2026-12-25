@@ -31,12 +31,11 @@ G.CFG = {
   // The server that keeps cloud saves and logs players in with Discord (js/cloud.js, cloud.py): one of
   // NET_SERVERS, started with --cloud. Only the website uses it. Empty: all of it is off and hidden (no
   // login, no cloud saves, no special looks, no admin panel).
-  // OFF until that server runs the new version. Then: 'https://textscape.orangenet.cc', and its key below.
-  CLOUD: '',
+  CLOUD: 'https://textscape.orangenet.cc',
   // Its public key: browsers check testers' and admins' signed papers with it (js/passes.js), online
   // servers an admin's orders (server.py reads it here). From https://...orangenet.cc/cloud/status. Empty:
   // no special looks for others to see and no admin powers.
-  CLOUD_KEY: '',
+  CLOUD_KEY: 'oh9IWyd2yAueehrzofx5aQRpephReUuurSgXTGttA32ASt8jHKnnGwDK32eKuTInZipJ5-5b3gxD_q61vLBF9RqiFqW2Y0NR6uNA9AxQKDLZTU8gKRPSEzhBxH84fg2FXMHpJE9Jnz5GIZ_LYUJaCVL4lXVGxMSq8oi8dcwcEKqADT7jyHvX4QbzRILAMWcb8iTpDa66R7nDG3OQKpsBdjcIKavA_XzNfz2wBZUQWH_zfD6g12dnhRji3hSe_JwuFuXfPTY6YL3DRYXfGwSc3FDchWfMTEJ4lS3LZ3M6vj2wTYMi_97qa9SFfmZ8ieig-N9PfNUoPSjeA1ca8Q3F3Q',
   // Where moved saves may come from (#move=..., see G.Move in storage.js).
   OLD_SITE: 'https://mladiburneraccount.github.io',
 
