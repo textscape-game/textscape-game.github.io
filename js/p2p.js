@@ -333,7 +333,9 @@ G.P2P = (function () {
       try { msg = JSON.parse(text); } catch (e) { return; }
       if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;
       const t = msg.t;
+      if (m.kicked) return;             // (the connection closes in a moment: no hello lets them back in)
       if (t === 'hello') { hello(m, msg); return; }
+      if (t === 'kick') { if (m.local) kick(msg.to); return; }   // only the host, whose browser this is
       if (!m.inRoom || !RELAYED.has(t)) return;
       if (t !== 'lvdata' && text.length > MAX_SMALL) return;
       if (t === 'chat') {
@@ -348,11 +350,18 @@ G.P2P = (function () {
       const target = Number.isInteger(to) ? room.members.get(to) : null;
       if (target) target.send(JSON.stringify(msg));
     }
-    function leaveRoom(m) {
+    function leaveRoom(m, why) {
       if (!m.inRoom) return;
       m.inRoom = false;
       room.members.delete(m.id);
-      cast({ t: 'leave', id: m.id });
+      cast(why ? { t: 'leave', id: m.id, why } : { t: 'leave', id: m.id });
+    }
+    function kick(to) {
+      const m = Number.isInteger(to) ? room.members.get(to) : null;
+      if (!m || m.local) return;
+      m.kicked = true;
+      leaveRoom(m, 'kicked');
+      refuse(m, 'kicked');
     }
     function refuse(m, why) {
       m.send(JSON.stringify({ t: 'nope', why }));

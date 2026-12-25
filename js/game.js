@@ -613,6 +613,7 @@ G.Game = (function () {
       G.builtinProblems.push(...v.errors);
     });
     G.builtinProblems.forEach((e) => console.error('[level check] ' + e));
+    if (window.matchMedia) G.UI.phoneCheck(window.matchMedia);   // a phone: say that it needs a keyboard
     G.Move.start();   // saves brought from the old address (#move=...): the title screen asks
     G.Share.start();  // a link to a level (#level=...): the title screen asks
 

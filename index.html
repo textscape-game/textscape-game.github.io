@@ -3,8 +3,22 @@
 <head>
   <meta charset="utf-8">
   <title>Textscape</title>
+  <!-- (the preview of a shared link: these need full addresses) -->
+  <meta name="description" content="A precision platformer made only of text. Dash, climb and wall jump as an @, alone or with friends. Free, in your browser, no login.">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Textscape">
+  <meta property="og:title" content="Textscape: a platformer made of text">
+  <meta property="og:description" content="Dash, climb and wall jump as an @, alone or with friends. Free, in your browser, no login.">
+  <meta property="og:url" content="https://textscape-game.github.io/">
+  <meta property="og:image" content="https://textscape-game.github.io/preview.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="The game: a room drawn with colored text, and an @ as the hero">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="theme-color" content="#0b0d12">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230b0d12'/%3E%3Ctext x='16' y='23' font-family='Consolas,Menlo,monospace' font-size='24' font-weight='bold' text-anchor='middle' fill='%235ff1ff'%3E@%3C/text%3E%3C/svg%3E">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <link rel="stylesheet" href="style.css?v=36f651b8">
+  <link rel="stylesheet" href="style.css?v=4bbbe26c">
 </head>
 <body>
   <canvas id="screen" tabindex="0"></canvas>
@@ -16,15 +30,24 @@
       <button id="modalClose" type="button">Close (Esc)</button>
     </div>
   </div>
+  <div id="phone" hidden>
+    <div class="box">
+      <p class="at">@</p>
+      <p>Textscape needs a keyboard.<br>Open it on a computer to play:</p>
+      <p id="phoneLink"></p>
+      <button id="phoneCopy" type="button">Copy link</button>
+      <button id="phoneGo" type="button">Continue anyway</button>
+    </div>
+  </div>
   <pre id="selftest-out" hidden></pre>
   <noscript><p class="noscript">Textscape needs JavaScript.</p></noscript>
 
   <!-- Classic scripts (not modules) so the page also works when opened straight from disk.
        ?v=... is a stamp of the file's contents: after an update browsers can't mix in old copies. -->
-  <script src="js/config.js?v=b5cbdbe5"></script>
+  <script src="js/config.js?v=5e979a38"></script>
   <script src="js/storage.js?v=ea8e7851"></script>
   <!-- (the list of updates: loaded early, so a typo in it only hides the "what's new" popup) -->
-  <script src="js/changelog.js?v=2df1cf4f"></script>
+  <script src="js/changelog.js?v=03a549e3"></script>
   <!-- (achievements, the cosmetic items, and the engine for both) -->
   <script src="js/achievements.js?v=26747f14"></script>
   <script src="js/sway.js?v=04dfe306"></script>
@@ -39,16 +62,16 @@
   <script src="js/font.js?v=7dce2efd"></script>
   <script src="js/render.js?v=3d8dbc2d"></script>
   <script src="js/demo.js?v=93b6b60c"></script>
-  <script src="js/levels/main.js?v=bb1e77dc"></script>
+  <script src="js/levels/main.js?v=7852f3b7"></script>
   <script src="js/levels/community.js?v=028b79a5"></script>
-  <script src="js/game.js?v=ba3df264"></script>
-  <script src="js/ui.js?v=1b1ed73e"></script>
+  <script src="js/game.js?v=7357d541"></script>
+  <script src="js/ui.js?v=6d77c73b"></script>
   <!-- (ghosts and medals, the climb, seasons) -->
   <script src="js/ghost.js?v=0bae8826"></script>
   <script src="js/splits.js?v=fe893a79"></script>
-  <script src="js/levels/climb.js?v=9b633e04"></script>
+  <script src="js/levels/climb.js?v=83ead1a9"></script>
   <script src="js/climb.js?v=ee2cd0c9"></script>
-  <script src="js/levels/chase.js?v=92df38a6"></script>
+  <script src="js/levels/chase.js?v=b4416560"></script>
   <script src="js/chase.js?v=0870131d"></script>
   <!-- (the patch run) -->
   <script src="js/patch.js?v=0e7f5b7b"></script>
@@ -56,11 +79,11 @@
   <script src="js/controls.js?v=8c20cbc0"></script>
   <script src="js/editor.js?v=2dcd747e"></script>
   <script src="js/share.js?v=69d04ee5"></script>
-  <script src="js/net.js?v=0e58bc5d"></script>
+  <script src="js/net.js?v=3683a2ad"></script>
   <script src="js/party.js?v=e1ee3e8c"></script>
-  <script src="js/levels/arenas.js?v=f66d4aa9"></script>
+  <script src="js/levels/arenas.js?v=e509442f"></script>
   <script src="js/games.js?v=e534d87a"></script>
-  <script src="js/p2p.js?v=d4e4665b"></script>
+  <script src="js/p2p.js?v=7ff8859b"></script>
   <script src="js/selftest.js?v=3832d432"></script>
 </body>
 </html>

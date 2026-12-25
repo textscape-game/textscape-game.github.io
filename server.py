@@ -70,7 +70,7 @@ CODE_LEN = 4
 RELAYED = {'st', 'ev', 'chat', 'lvreq', 'lvdata'}
 DEFAULT_COLOR = '#e8e8e8'
 
-lock = threading.Lock()         # guards clients, rooms, addrs, next_id and each room's members
+lock = threading.Lock()         # guards clients, rooms, addrs, next_id and each room's members, host and banned
 clients = {}                    # id -> Client (every open connection)
 rooms = {}                      # code -> Room
 addrs = {}                      # internet address -> Addr (kept in memory only, never logged)
@@ -128,7 +128,9 @@ class Room:
         self.code = code
         self.public = public
         self.name = name
-        self.members = {}       # id -> Client
+        self.members = {}       # id -> Client, in the order they came
+        self.host = 0           # who may kick: whoever opened it, then whoever has been here longest
+        self.banned = set()     # addresses kicked from a public game (gone with the room)
 
 
 class Client:
@@ -320,6 +322,8 @@ def hello(c, msg):
                     made = True
                 if room is None:
                     why = 'no-room'
+                elif c.addr in room.banned:
+                    why = 'kicked'
                 elif len(room.members) >= MAX_PER_ROOM:
                     why = 'full'
         if not why:
@@ -328,19 +332,42 @@ def hello(c, msg):
             others = [o.info() for o in room.members.values()]
             room.members[c.id] = c
             c.room = room
+            if made:
+                room.host = c.id
+            host = room.host
             summary = counts()
     if why:
         c.refuse(why)
         return
     c.send({'t': 'welcome', 'v': PROTOCOL, 'id': c.id, 'room': room.code, 'public': room.public,
-            'name': room.name, 'players': others})
+            'name': room.name, 'players': others, 'host': host})
     broadcast(room, dict(t='join', **c.info()), exclude=c.id)
     if made:
         log('room opened (%s) - %s' % ('public' if room.public else 'private', summary))
 
 
+def kick(c, to):
+    """The host removes a player. In a public game their address can't come back while the game
+    lasts, unless someone still in it has the same one (a whole school shares an address). A private
+    game's code only goes to friends, so there they can come back with it."""
+    with lock:
+        room = c.room
+        if room is None or room.host != c.id or type(to) is not int or to == c.id:
+            return
+        target = room.members.pop(to, None)
+        if target is None:
+            return
+        target.room = None
+        if room.public and target.addr and all(o.addr != target.addr for o in room.members.values()):
+            room.banned.add(target.addr)
+    target.refuse('kicked')     # (still in clients: if they stay connected, keepalive drops them)
+    broadcast(room, {'t': 'leave', 'id': to, 'why': 'kicked'})
+
+
 def handle(c, text):
     """One text message from a player. Returns True when they said goodbye ('bye')."""
+    if c.closing:
+        return True             # refused or kicked: a quick hello must not let them back in
     try:
         msg = json.loads(text)
     except ValueError:
@@ -355,6 +382,9 @@ def handle(c, text):
         # Leaving. Browsers also send a WebSocket close, but on Render it reaches us late (seconds,
         # until the next ping), and an empty game would stay listed until then.
         return True
+    if t == 'kick':
+        kick(c, msg.get('to'))
+        return
     room = c.room
     if room is None or t not in RELAYED:
         return
@@ -383,13 +413,18 @@ def leave(c):
             if a is not None:
                 a.conns -= 1
         room, c.room = c.room, None
+        host = 0                                    # the new one, if the host left
         if room:
             room.members.pop(c.id, None)
             if not room.members:
                 rooms.pop(room.code, None)
+            elif room.host == c.id:
+                host = room.host = next(iter(room.members))
         summary = counts()
     if room and room.members:
         broadcast(room, {'t': 'leave', 'id': c.id})
+        if host:
+            broadcast(room, {'t': 'host', 'id': host})
     elif room:
         log('room closed - ' + summary)
 

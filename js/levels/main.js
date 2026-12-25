@@ -1,5 +1,5 @@
 'use strict';
-// The game's main levels (generated from local-tests/levels/*.txt; hand edits work too, but a new
+// The game's main levels (generated from tools/levels/*.txt; hand edits work too, but a new
 // run overwrites them). Each room is a list of equal-length rows (56 x 22 fills one screen, bigger
 // rooms scroll). Leave a room by its left, right or top edge to reach the next one.
 //   #  wall              ^ v < >  spikes (hurt when you move into the points)    X  death square

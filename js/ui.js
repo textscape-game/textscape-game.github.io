@@ -43,6 +43,12 @@
       };
       inp.click();
     },
+    // Open a website in a new tab. If the browser blocks that, show the address to copy.
+    openLink(url) {
+      let w = null;
+      try { w = window.open(url, '_blank'); } catch (e) { /* blocked */ }
+      if (w) { try { w.opener = null; } catch (e) { /* ignore */ } } else this.showModal('Could not open a new tab. The address:', url);
+    },
     // how far a wheel event moved, in pixels (some browsers count in lines or pages)
     wheelPx: (e) => e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 600 : 1),
   };
@@ -299,7 +305,7 @@
   // ---------- title ----------
   // The logo, the menu on the left, a little room that plays itself on the right, and your progress
   // below.
-  const MENU_ROWS = [6, 7, 8, 9, 11, 12, 13, 15, 16];   // the menu items' rows, in groups
+  const MENU_ROWS = [6, 7, 8, 9, 11, 12, 13, 15, 16, 17];   // the menu items' rows, in groups
   const BAR = { col: 2, w: 19 };                     // behind the chosen one
   const FRAME = { col: 22, row: 5, w: 32, h: 13 };   // the scene is inside its border: 30 x 11 cells
   // the scene: its room, and the keys that play it (js/demo.js)
@@ -370,6 +376,7 @@
         { label: 'Achievements', action: () => G.Game.setScene('achievements', { back: 'title' }) },
         { label: 'Options & assist', action: () => G.Game.setScene('options', { back: 'title' }) },
         { label: "What's new", action: () => G.Game.setScene('news', { back: 'title' }) },
+        { label: 'Feedback', action: () => G.Game.setScene('feedback') },
       ]);
     },
     // the player of the live scene (made when first needed)
@@ -1350,7 +1357,56 @@
     },
   };
 
+  // ---------- feedback: the game's Discord and GitHub (CFG.LINKS) ----------
+  const FB = { col: 10, row: 7, w: 36, h: 10 };
+  const feedback = {
+    enter() {
+      const L = CFG.LINKS, items = [];
+      if (L.discord) items.push({ label: 'Discord', info: 'ideas, bugs, people to play with', action: () => G.UI.openLink(L.discord) });
+      if (L.github) items.push({ label: 'GitHub', info: 'report a problem', action: () => G.UI.openLink(L.github) });
+      items.push({ label: 'Back', info: '', action: () => G.Game.setScene('title') });
+      this.menu = new Menu(items);
+    },
+    update() {
+      if (I().hit.back) { G.Game.setScene('title'); return; }
+      this.menu.update();
+    },
+    draw() {
+      const r = R(), it = this.menu.items[this.menu.sel];
+      if (title.menu) {           // the title screen, dimmed, around the box
+        title.draw();
+        r.fillCells(0, 0, COLS, ROWS, G.bgA(0.85));
+      }
+      r.box(FB.col, FB.row, FB.w, FB.h, K.accent);
+      r.caption(FB.row, ' FEEDBACK ');
+      this.menu.draw(FB.row + 2, 10);
+      r.textCenter(FB.row + 6, it.info, K.text);
+      r.textCenter(FB.row + 8, it.info ? 'Enter opens a new tab' : 'Enter / Esc back', K.textDim);
+    },
+  };
+
+  // ---------- phones: the game needs a keyboard ----------
+  // A plain HTML box over the game, when touch is all this device has. mm: window.matchMedia (tests
+  // put in another one). A key press closes it: there is a keyboard after all.
+  G.UI.phoneCheck = function (mm) {
+    const is = (q) => { try { return !!mm.call(window, q).matches; } catch (e) { return false; } };
+    if (!is('(pointer: coarse)') || is('(any-pointer: fine)')) return false;
+    const box = document.getElementById('phone'), copy = document.getElementById('phoneCopy');
+    const close = () => { box.hidden = true; window.removeEventListener('keydown', close); };
+    document.getElementById('phoneLink').textContent = location.href.length > 80 ? location.host || 'textscape-game.github.io' : location.href;
+    document.getElementById('phoneGo').onclick = close;
+    copy.textContent = 'Copy link';
+    copy.onclick = () => {
+      const done = () => { copy.textContent = 'Copied'; }, no = () => { copy.textContent = 'Could not copy'; };
+      if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(location.href).then(done, no); else no();
+    };
+    window.addEventListener('keydown', close);
+    box.hidden = false;
+    return true;
+  };
+
   G.Game.register('title', title);
+  G.Game.register('feedback', feedback);
   G.Game.register('news', news);
   G.Game.register('achievements', achievements);
   G.Game.register('move', move);

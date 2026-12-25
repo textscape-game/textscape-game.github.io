@@ -31,6 +31,12 @@ G.CFG = {
   // Where moved saves may come from (#move=..., see G.Move in storage.js).
   OLD_SITE: 'https://mladiburneraccount.github.io',
 
+  // Where Title > Feedback leads. An empty one isn't offered. (The Discord invite must never expire.)
+  LINKS: {
+    discord: 'https://discord.gg/vYZuenbZzv',
+    github: 'https://github.com/textscape-game/textscape-game.github.io/issues',
+  },
+
   // Peer-to-peer games (js/p2p.js): picked on the Multiplayer screen's Host row, and the only
   // kind of game when there is no online server.
   // A free public matchmaker (PeerJS's, no account) introduces the players; the game then goes

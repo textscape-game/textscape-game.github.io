@@ -59,6 +59,57 @@ canvas {
   cursor: pointer;
 }
 
+/* on phones: the game needs a keyboard (G.UI.phoneCheck) */
+#phone {
+  position: fixed;
+  inset: 0;
+  background: rgba(5, 6, 10, 0.9);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#phone[hidden] {
+  display: none;
+}
+
+#phone .box {
+  background: #12151c;
+  border: 1px solid #5a6478;
+  padding: 16px 20px 20px;
+  width: min(340px, 82vw);
+  color: #d7dce6;
+  font: 16px/1.5 Consolas, Menlo, monospace;
+  text-align: center;
+}
+
+#phone p {
+  margin: 0 0 12px;
+}
+
+#phone .at,
+#phoneLink {
+  color: #5ff1ff;
+  overflow-wrap: anywhere;
+}
+
+#phone .at {
+  font-size: 40px;
+  line-height: 1;
+}
+
+#phone button {
+  display: block;
+  width: 100%;
+  margin-top: 10px;
+  background: #1c212c;
+  color: #5ff1ff;
+  border: 1px solid #5a6478;
+  font: 16px Consolas, Menlo, monospace;
+  padding: 12px;
+  cursor: pointer;
+}
+
 .noscript {
   color: #d7dce6;
   font: 16px Consolas, monospace;

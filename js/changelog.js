@@ -12,6 +12,19 @@
 // Letters like c with a caron show as plain c (the game draws ASCII only).
 G.CHANGELOG = [
   {
+    version: '2.0.1',
+    date: '2026-12-25',
+    title: '',
+    changes: [
+      'textscape has a Discord server now, join it from Feedback on the title screen',
+      'Feedback also leads to GitHub, where you can report a problem',
+      'the host of a game can kick players: pick someone in the multiplayer menu and press Delete twice (not on the Europe server yet)',
+      'when the host leaves an online game, the player who has been there longest becomes the host',
+      'opening the game on a phone now says that it needs a keyboard',
+      'links to the game show a picture and a short description',
+    ],
+  },
+  {
     version: '2.0',
     date: '2026-12-24',
     title: '',

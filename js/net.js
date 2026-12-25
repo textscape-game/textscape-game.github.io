@@ -39,6 +39,7 @@ G.Net = (function () {
         : 'The server runs a newer version of the game. Reload the page.'),
     blocked: () => 'Found the game, but could not connect to its host. This network may block peer-to-peer games.',
     slow: () => 'Too many wrong codes from here. Wait a minute and try again.',
+    kicked: () => 'The host removed you from that game.',
   };
 
   // status: off | connecting | on | reconnecting (dropped out of a game, getting back in)
@@ -339,6 +340,7 @@ G.Net = (function () {
         const again = !!room;
         myId = m.id | 0; status = 'on'; error = ''; forgetPlayers(); want = null;
         room = { code: cleanCode(m.room), public: m.public === true, name: cleanText(m.name, 24) || 'a game', p2p: mode === 'p2p' };
+        room.host = room.p2p ? 1 : m.host | 0;   // who may kick (0: a server from before 2.0.1, nobody can)
         for (const p of Array.isArray(m.players) ? m.players : []) addPlayer(p);
         const n = players.size;
         // peer-to-peer: the host always has id 1. A different host after getting back in = the game moved.
@@ -354,15 +356,23 @@ G.Net = (function () {
       case 'nope': {
         if (m.why === 'no-room' && nextServer()) break;   // joining: maybe it's on another of the servers
         const code = want && want.code ? want.code : room ? room.code : '';
-        const was = status === 'reconnecting';
+        const was = status === 'reconnecting', kicked = status === 'on' && m.why === 'kicked';
         stop((NOPE[m.why] || (() => 'The server said no (' + cleanText(m.why, 20) + ').'))(code));
         if (was) say('could not get back into the game', K.warn);
+        if (kicked) say('the host removed you from the game', K.warn);
         break;
       }
       case 'join': { const p = addPlayer(m); if (p) say(p.name + ' joined', K.good); lastK = ''; break; }   // (they get your cosmetics at once)
       case 'leave': {
         const p = players.get(m.id);
-        if (p) { say(p.name + ' left', K.textDim); players.delete(m.id); muted.delete(m.id); }
+        if (p) { say(p.name + (m.why === 'kicked' ? ' was kicked' : ' left'), K.textDim); players.delete(m.id); muted.delete(m.id); }
+        break;
+      }
+      case 'host': {                // (online server) the host left: someone else is it now
+        if (!room || room.p2p) break;
+        room.host = m.id | 0;
+        const p = players.get(room.host);
+        if (room.host === myId || p) say(p ? p.name + ' is hosting the game now' : 'you are hosting the game now', K.good);
         break;
       }
       case 'name': {
@@ -558,6 +568,9 @@ G.Net = (function () {
     else { muted.add(p.id); say('muted ' + p.name + ": you won't see their chat or ghost", K.textDim); }
   }
   const isMuted = (p) => muted.has(p.id);
+  // The host can take a player out of the game. The room (server.py, p2p.js) checks who asks.
+  const iHost = () => status === 'on' && !!room && room.host > 0 && room.host === myId;
+  function kick(p) { if (iHost()) send({ t: 'kick', to: p.id }); }
 
   // ---------- what we send ----------
   // Levels are matched by content: the game's own by their id (b: main ones, x: mirrored, u: community
@@ -837,7 +850,7 @@ G.Net = (function () {
   const kind = () => (room.p2p ? 'peer-to-peer' : room.public ? 'public' : 'private');
   function statusText() {
     const t = Math.floor(now() - tryStart);
-    if (status === 'on') return 'in ' + room.name + ' (' + kind() + (room.p2p && myId === 1 ? ', you host' : '') + ') - ' + (players.size + 1) + ' here';
+    if (status === 'on') return 'in ' + room.name + ' (' + kind() + (iHost() ? ', you host' : '') + ') - ' + (players.size + 1) + ' here';
     if (status === 'reconnecting') return 'connection lost - reconnecting... ' + t + 's';
     if (status === 'connecting') {
       const secs = t >= SLOW ? ' ' + t + 's' : '';
@@ -850,8 +863,8 @@ G.Net = (function () {
 
   return {
     conf, setName, hostKind, setHostKind, p2pOk, lookChanged, myColor, host, join, leave, tick, othersIn, levelKey,
-    event, chatPrompt, goTo, customLevel, askFor, where, say, drawFeed, drawHud, statusText, mute, isMuted, recordFx,
-    isHost: (p) => !!(room && room.p2p && p && p.id === 1),    // peer-to-peer: the host always has id 1
+    event, chatPrompt, goTo, customLevel, askFor, where, say, drawFeed, drawHud, statusText, mute, isMuted, iHost, kick, recordFx,
+    isHost: (p) => !!(room && room.host && p && p.id === room.host),   // (peer-to-peer: the host always has id 1)
     server, refreshGames, gamesText, inviteLink, copyInvite, official, p2pPrefix,
     servers, choices, picked, pickServer, serverName,
     current: () => (status !== 'off' && cur ? cur : picked()),   // the server in use, else the picked one
@@ -888,7 +901,7 @@ G.Net = (function () {
       this.back = arg.back || 'title';
       const ps = N.players;
       this.sel = N.inGame ? (ps.length ? 'p' + ps[0].id : 'back') : 'host';
-      this.idx = 0; this.scroll = 0; this.msg = ''; this.msgT = 0;
+      this.idx = 0; this.scroll = 0; this.msg = ''; this.msgT = 0; this.kickArm = 0;
       if (arg.join && !N.join(arg.join, arg.on)) this.flash(N.error);
       N.refreshGames(true);
     },
@@ -959,6 +972,12 @@ G.Net = (function () {
       if (inp.rep.mDown) i = (i + 1) % items.length;
       const it = items[i];
       this.sel = it.key; this.idx = i;
+      if (inp.rep.mUp || inp.rep.mDown || inp.rep.mLeft || inp.rep.mRight || inp.hit.confirm) this.kickArm = 0;
+      if (it.player && N.iHost() && inp.events.some(e => e.code === 'Delete')) {   // the host: Delete twice kicks
+        if (this.kickArm === it.player.id && this.msgT > 0) { this.kickArm = 0; this.msgT = 0; N.kick(it.player); return; }
+        this.kickArm = it.player.id;
+        this.flash('Press Delete again to kick ' + it.player.name + '.');
+      }
       if (it.change && (inp.rep.mLeft || inp.rep.mRight)) it.change(inp.rep.mRight ? 1 : -1);
       else if (inp.hit.confirm) { if (it.action) it.action(); else if (it.change) it.change(1); }
     },
@@ -1048,6 +1067,7 @@ G.Net = (function () {
       const chat = N.connected && ck ? '   ' + G.Input.keyName(ck) + ' chat' : '';
       r.textCenter(ROWS - 2, sel && sel.key === 'srv' && sel.change ? 'left/right pick a server   Esc back'
         : sel && sel.toggle ? 'Enter host   left/right private, public, p2p   Esc back'
+        : sel && sel.player && N.iHost() ? 'Enter go  left/right mute  Del kick' + chat.slice(1) + '  Esc back'
         : sel && sel.player ? 'Enter go there   left/right mute' + chat + '   Esc back' : 'Enter choose' + chat + '   Esc back', K.textDim);
     },
   };
