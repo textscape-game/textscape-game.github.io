@@ -387,6 +387,7 @@ G.Render = (function () {
         const t = row[cx];
         if (t === ' ' || t === '%' || t === 'A' || t === 'B' || OWN[t]) continue;   // (objects draw these)
         const look = tileLook(room.grid, room.w, room.h, cx, cy, t);
+        if (t === '=' && room.lockOf) look[1] = G.keyColor(room.lockOf[cy * room.w + cx]);
         if (look) cell(cx * C, cy * C, look[0], look[1], ink && look[1] === K.wallInner ? 0.3 : 1);
       }
     }
@@ -438,8 +439,8 @@ G.Render = (function () {
     return f <= n ? G.mixColor(K.bg, K.wind, 0.4 + 0.6 * f / n) : G.mixColor(K.wind, '#ffffff', (f - n) / (9 - n));
   }
   const isWind = (t) => t === 'u' || t === '{' || t === '}';
-  // the color of a tile in the editor; n: its number (the portal's link, the wind's force)
-  const editorColor = (t, n) => (t === 'O' ? G.portalColor(n) : isWind(t) ? windColor(n) : G.TILES[t].color);
+  // the color of a tile in the editor; n: its number (the portal's link, the wind's force, the key's group)
+  const editorColor = (t, n) => (t === 'O' ? G.portalColor(n) : isWind(t) ? windColor(n) : t === 'k' || t === '=' ? G.keyColor(n) : G.TILES[t].color);
   // the whole room at one pixel per cell, in its tiles' colors (redrawn only when ver changes, or
   // the theme: the spawn and the crystals have the player's colors)
   function blockMap(grid, ver, nums) {
@@ -497,7 +498,7 @@ G.Render = (function () {
             ctx.fillRect(px, py, Math.round(ox + (cx + 1) * zw) - px, Math.round(oy + (cy + 1) * zh) - py);
             ctx.globalAlpha = 1;
           }
-          if (t === 'O' || isWind(t)) look[1] = editorColor(t, nums[cy][cx]);
+          if (G.Level.numMax(t)) look[1] = editorColor(t, nums[cy][cx]);
           const n = nudges[look[0]];
           glyphAt(look[0], look[1], ox + cx * zw + (n ? n[0] * zw : 0), oy + cy * zh + (n ? n[1] * zh : 0), z);
         }

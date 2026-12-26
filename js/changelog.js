@@ -12,6 +12,17 @@
 // Letters like c with a caron show as plain c (the game draws ASCII only).
 G.CHANGELOG = [
   {
+    version: '2.2',
+    date: '2026-12-26',
+    title: '',
+    changes: [
+      'keys and key doors come in 9 colors now: a key opens only the doors of its own color',
+      'in the editor, press , or . to change the color of a key or a key door',
+      'new help pages in the editor (H): every block is explained, and your left/right keys turn the pages',
+      'no more medals on your own levels, only your best time',
+    ],
+  },
+  {
     version: '2.1.1',
     date: '2026-12-26',
     title: '',

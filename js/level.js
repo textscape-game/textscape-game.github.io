@@ -54,12 +54,14 @@ G.Level = (function () {
   }
 
   // ---------- the numbers of single cells ----------
-  // Some cells have a number besides their letter: which portals are linked (O: two with the same one)
-  // and how strong the wind is (u { }: 1 to 9). A room has them in
+  // Some cells have a number besides their letter: which portals are linked (O: two with the same one),
+  // how strong the wind is (u { }: 1 to 9) and the group of a key or a key door (k =: 1 to 9). A room has them in
   //   nums: [[x, y, n, len], ...]      the number n for the len cells from (x, y) to the right (left out: 1 cell)
-  // No entry: a portal without a link, wind of the normal force. Never read nums directly: it can come from anyone.
-  const LINKS = 99, FORCES = 9, MAX_NUMS = 4000, WIND = G.CFG.OBJ.WIND_FORCE;
-  const numMax = (ch) => (ch === 'O' ? LINKS : ch === 'u' || ch === '{' || ch === '}' ? FORCES : 0);   // (0: cells without a number)
+  // No entry: a portal without a link, wind of the normal force, a key or a door of group 1. Never read nums directly: it can come from anyone.
+  const LINKS = 99, FORCES = 9, GROUPS = 9, MAX_NUMS = 4000, WIND = G.CFG.OBJ.WIND_FORCE;
+  const windy = (ch) => ch === 'u' || ch === '{' || ch === '}', keyed = (ch) => ch === 'k' || ch === '=';
+  const numMax = (ch) => (ch === 'O' ? LINKS : windy(ch) ? FORCES : keyed(ch) ? GROUPS : 0);   // (0: cells without a number)
+  const numStd = (ch) => (windy(ch) ? WIND : keyed(ch) ? 1 : 0);                               // what no entry means
   // -> Map 'x,y' -> n, only of cells that can have one
   function readNums(def) {
     const out = new Map(), int = Number.isInteger;
@@ -78,12 +80,12 @@ G.Level = (function () {
   // the other way: rows (texts, or arrays of characters) and get(x, y) -> n or nothing => nums, or undefined if there are none
   function writeNums(rows, get) {
     const out = [];
-    for (const wind of [false, true]) {                      // (the portals first: with too many entries, wind is what's lost)
+    for (const wind of [false, true]) {                      // (wind last: with too many entries, that is what's lost)
       for (let y = 0; y < rows.length; y++) {
         let run = null;
         for (let x = 0; x < rows[y].length; x++) {
-          const ch = rows[y][x], max = numMax(ch), n = max && (ch !== 'O') === wind ? get(x, y) : 0;
-          if (!(n >= 1 && n <= max) || (wind && n === WIND)) { run = null; continue; }
+          const ch = rows[y][x], max = numMax(ch), n = max && windy(ch) === wind ? get(x, y) : 0;
+          if (!(n >= 1 && n <= max) || n === numStd(ch)) { run = null; continue; }
           if (run && run[2] === n) { run[3] = (run[3] || 1) + 1; continue; }
           if (out.length >= MAX_NUMS) return out;
           out.push(run = [x, y, n]);
@@ -121,7 +123,8 @@ G.Level = (function () {
       return { errors, warnings };
     }
     const w = typeof def.map[0] === 'string' ? def.map[0].length : 0;
-    let spawns = 0, keys = 0, doors = 0;
+    let spawns = 0;
+    const nums = readNums(def), keys = new Set(), doors = new Set(), group = (x, y) => nums.get(x + ',' + y) || 1;
     let ports = 0;
     const tracks = [];
     def.map.forEach((row, y) => {
@@ -131,8 +134,8 @@ G.Level = (function () {
         const ch = row[x];
         if (!G.isLegend(ch)) errors.push(label + ": unknown character '" + ch + "' at column " + x + ', row ' + y);
         if (ch === '@') spawns++;
-        else if (ch === 'k') keys++;
-        else if (ch === '=') doors++;
+        else if (ch === 'k') keys.add(group(x, y));
+        else if (ch === '=') doors.add(group(x, y));
         else if (ch === ':') tracks.push(x + ',' + y);
         else if (ch === 'O') ports++;
       }
@@ -145,7 +148,8 @@ G.Level = (function () {
     if (movers.list.some(m => !m.ax)) warnings.push(label + ': platform has no track');
     if (movers.list.some(m => !m.box)) warnings.push(label + ': platform is not a box');
     if (tracks.some(k => !movers.used.has(k))) warnings.push(label + ': track has no platform');
-    if (doors && !keys) warnings.push(label + ': locked door has no key');
+    const groups = new Set([...keys, ...doors]).size > 1;
+    for (const n of [...doors].sort()) if (!keys.has(n)) warnings.push(label + ': key door ' + (groups || n > 1 ? n + ' ' : '') + 'has no key');
     if (spawns === 0) errors.push(label + ': no spawn (@)');
     if (spawns > 1) errors.push(label + ': ' + spawns + ' spawns (@), needs exactly 1');
     if (w < G.CFG.VIEW_COLS || def.map.length < G.CFG.VIEW_ROWS) {
@@ -181,12 +185,12 @@ G.Level = (function () {
       bottomExit: !!def.bottomExit, grid: [], spawn: null, objects: [],
       movers: [], mt: 0,                                  // moving platforms and their clock
       flip: false, waits: [], switches: null, groupOf: null,   // switch blocks (A, B)
-      keysLeft: 0, locks: [],                             // keys and the locked door cells (=)
+      keysLeft: 0, locks: [], lockOf: null,               // keys, the key door cells (=): [x, y, group], and the group per cell (null: all 1)
       // (only in rooms that have them:) cursor blocks (c, C) and their beat
       cursors: null, cursorOf: null, beat: 0, lit: true, curWaits: [],
       force: null,                                        // the wind's force per cell (null: it's the normal one everywhere)
     };
-    const crumbleCells = [], doorCells = [], switchCells = [], cursorCells = [], windCells = [];
+    const nums = readNums(def), crumbleCells = [], doorCells = [], switchCells = [], cursorCells = [], windCells = [];
     let ports = false;
     for (let y = 0; y < h; y++) {
       const src = map[y] || '';
@@ -232,12 +236,13 @@ G.Level = (function () {
             ch = ' ';
             break;
           case 'k':
-            room.objects.push(G.Objects.key(x, y));
+            room.objects.push(G.Objects.key(x, y, nums.get(x + ',' + y) || 1));
             room.keysLeft++;
             ch = ' ';
             break;
           case '=':
-            room.locks.push([x, y]);
+            room.locks.push([x, y, nums.get(x + ',' + y) || 1]);
+            if (nums.has(x + ',' + y)) (room.lockOf = room.lockOf || {})[y * w + x] = nums.get(x + ',' + y);
             break;
           case 'A':
           case 'B':
@@ -309,7 +314,6 @@ G.Level = (function () {
       room.objects.unshift(G.Objects.cursors(room));
     }
     if (windCells.length) {
-      const nums = readNums(def);
       if (nums.size) { room.force = new Uint8Array(w * h).fill(WIND); for (const [x, y] of windCells) room.force[y * w + x] = nums.get(x + ',' + y) || WIND; }
       room.objects.unshift(G.Objects.wind(room, windCells));
     }
@@ -412,7 +416,7 @@ G.Level = (function () {
   }
   const mirror = (def) => bare(def, true);
 
-  return { MAX_NUMS, numMax, readNums, writeNums, setNums, cleanNums, findPortals, modern, bare, mirror, tile, validateRoom, validateLevel, build, findExits, findMovers, spawnPos, collectibleIds, countCollectibles, countCollected, emptyRoomDef };
+  return { MAX_NUMS, numMax, numStd, readNums, writeNums, setNums, cleanNums, findPortals, modern, bare, mirror, tile, validateRoom, validateLevel, build, findExits, findMovers, spawnPos, collectibleIds, countCollectibles, countCollected, emptyRoomDef };
 })();
 
 // The game's own levels: their keys (progress, multiplayer), what is unlocked, the secret level.

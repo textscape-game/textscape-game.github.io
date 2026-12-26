@@ -26,8 +26,8 @@
     ':': { name: 'track', get color() { return K.moverTrack; } },                    // a straight line of it beside a platform
     '(': { name: 'spring left', get color() { return K.spring; } },                  // side springs: ( sits on a wall at its right
     ')': { name: 'spring rt', get color() { return K.spring; } },                 // ) on a wall at its left
-    'k': { name: 'key', get color() { return K.key; } },                             // all of a room's keys open its locked doors
-    '=': { name: 'locked door', get color() { return K.key; } },
+    'k': { name: 'key', get color() { return K.key; } },                             // all keys of a group (nums, js/level.js) open its doors
+    '=': { name: 'key door', get color() { return K.key; } },
     'A': { name: 'switch A', get color() { return K.switchA; }, glyph: '&' },        // switch blocks: every dash swaps which is solid
     'B': { name: 'switch B', get color() { return G.mixColor(K.bg, K.switchB, 0.55); }, glyph: '8' },   // (open at first: faint)
     'O': { name: 'portal', get color() { return K.portals[0]; } },                       // in one, out of the one it's linked to (nums, js/level.js)

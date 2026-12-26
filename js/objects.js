@@ -109,22 +109,23 @@ G.Objects = (function () {
     };
   }
 
-  // Keys: take every one in the room and its locked doors (=) open. Drawn as a little o-' .
-  function key(cx, cy) {
+  // Keys: take every one of its group (n) in the room and the group's doors (=) open. Drawn as a little o-' .
+  function key(cx, cy, n) {
     return {
-      type: 'key', cx, cy, x: cx * C, y: cy * C, taken: false, t: Math.random() * 5,
+      type: 'key', cx, cy, n, x: cx * C, y: cy * C, taken: false, t: Math.random() * 5,
       update(dt, world) {
         this.t += dt;
         const p = world.player;
         if (this.taken || !alive(p) || !overlap(p.x, p.y, p.w, p.h, this.x - 2, this.y - 2, C + 4, C + 4)) return;
         this.taken = true;
-        world.fx.burst(this.x + C / 2, this.y + C / 2, K.key, ['*', '+', '.'], 10, 80);
+        world.fx.burst(this.x + C / 2, this.y + C / 2, G.keyColor(n), ['*', '+', '.'], 10, 80);
         const room = world.room;
         room.keysLeft--;
-        if (room.keysLeft > 0) return;
-        for (const [x, y] of room.locks) {
+        if (room.objects.some(o => o.type === 'key' && o.n === n && !o.taken)) return;
+        for (const [x, y, of] of room.locks) {
+          if (of !== n) continue;
           room.grid[y][x] = ' ';
-          world.fx.burst(x * C + C / 2, y * C + C / 2, K.key, ['=', '-', '.'], 4, 60);
+          world.fx.burst(x * C + C / 2, y * C + C / 2, G.keyColor(n), ['=', '-', '.'], 4, 60);
         }
         room.exits = G.Level.findExits(room);   // (a door in an edge is a way out now)
         world.shake(1, 0.1);
@@ -132,9 +133,10 @@ G.Objects = (function () {
       render(v) {
         if (this.taken) return;
         const y = this.y + Math.sin(this.t * 3) * 1.2;
-        v.cell(this.x - 2.2, y, 'o', K.key);
-        v.cell(this.x + 1.6, y + 2.9, '-', K.key);    // ('-' is drawn high, as a thin floor)
-        v.cell(this.x + 3, y + 3, "'", K.key);
+        const color = G.keyColor(n);
+        v.cell(this.x - 2.2, y, 'o', color);
+        v.cell(this.x + 1.6, y + 2.9, '-', color);    // ('-' is drawn high, as a thin floor)
+        v.cell(this.x + 3, y + 3, "'", color);
       },
     };
   }

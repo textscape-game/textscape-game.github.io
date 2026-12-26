@@ -149,7 +149,8 @@ G.CFG = {
     checkpoint: '#7dffb0',     // a checkpoint flag once touched (and in the editor)
     checkpointOff: '#5b7480',  // ...before
     door: '#ffcc33',           // the sealed door of level 20
-    key: '#ff8fc2',            // keys and the locked doors they open
+    key: '#ff8fc2',            // keys and the doors they open: group 1...
+    keys: ['#5a9bff', '#5fd97a', '#ff9d4d', '#a77bff', '#ffe14d', '#3fae9a', '#b07f4a', '#f4f6fb'],   // ...and groups 2 to 9 (G.keyColor)
     mover: '#35b89a',          // moving platforms
     moverTrack: '#2a6b5d',     // ...and the dotted line they run on
     switchA: '#4f9cff',        // switch blocks
@@ -257,7 +258,7 @@ G.lerp = (a, b, t) => a + (b - a) * t;
 // a tired @ (low stamina) flashes red: true in the red half of each 0.2 s (t: the player's clock)
 G.tiredFlash = (t) => Math.floor(t * 10) % 2 === 0;
 // the color of the portals linked by number n (0: not linked). After the ones in the list: made up, never the
-// red of danger. One that is almost your own color gets darker (or lighter, if it's dark): you stand out
+// red of danger
 G.portalColor = (n) => {
   const K = G.CFG.COLORS, list = K.portals;
   if (!(n > 0)) return K.textDim;
@@ -267,7 +268,13 @@ G.portalColor = (n) => {
     const part = (k) => { const q = (k + hue / 30) % 12; return Math.round(255 * (l - a * Math.max(-1, Math.min(q - 3, 9 - q, 1)))).toString(16).padStart(2, '0'); };
     c = '#' + part(0) + part(8) + part(4);
   }
-  const me = K.accent, off = (i) => parseInt(c.slice(i, i + 2), 16) - parseInt(me.slice(i, i + 2), 16);
+  return G.notYours(c);
+};
+// the color of the keys and key doors of group n (1 to 9; 0: 1)
+G.keyColor = (n) => (n > 1 ? G.notYours(G.CFG.COLORS.keys[n - 2]) : G.CFG.COLORS.key);
+// a color that is almost your own gets darker (or lighter, if it's dark): you stand out
+G.notYours = (c) => {
+  const K = G.CFG.COLORS, me = K.accent, off = (i) => parseInt(c.slice(i, i + 2), 16) - parseInt(me.slice(i, i + 2), 16);
   if (Math.hypot(off(1), off(3), off(5)) > 55) return c;
   return G.mixColor(c, G.luminance(c) > 0.2 ? K.bg : '#ffffff', 0.4);
 };

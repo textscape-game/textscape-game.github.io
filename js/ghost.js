@@ -4,7 +4,7 @@
 
 // ---------- medals ----------
 // Bronze: beaten (any best time). Silver and gold: under a time worked out from the test player's.
-// The Extras (keys 's:...') have no medals at all.
+// Only the game's own levels have medals: not the Extras (keys 's:...'), not the players' levels.
 G.Medals = (function () {
   // The test player's seconds in each room: id: [room 1, room 2, ...]. Filled in from the solver's routes.
   // (A level that isn't here, or with another number of rooms, has only bronze.)
@@ -55,7 +55,7 @@ G.Medals = (function () {
     return sum > 0 ? { gold: tenth(sum * GOLD), silver: tenth(sum * SILVER) } : null;
   }
   function of(key, seconds) {
-    if (!good(seconds) || !/^[bxuc]:/.test(key)) return null;
+    if (!good(seconds) || !/^[bx]:/.test(key)) return null;
     const t = targets(key);
     return t && seconds < t.gold ? 'gold' : t && seconds < t.silver ? 'silver' : 'bronze';
   }
