@@ -189,6 +189,7 @@ G.Binds = (function () {
   }
   function load() { binds = sanitize(G.Store.get('binds', null)); G.Input.setBinds(binds); return binds; }
   function save() { G.Store.set('binds', binds); G.Input.setBinds(binds); }
+  G.Store.holds(() => { if (binds) load(); });
   function get() { if (!binds) load(); return binds; }
   function set(action, slot, code) {
     const b = get();

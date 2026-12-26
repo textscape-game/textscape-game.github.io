@@ -101,6 +101,12 @@ sudo python3 /opt/textscape/cloud.py /var/lib/textscape delete DISCORD_ID    # t
 ```
 Keep backups private and delete old ones: they hold accounts that players may have deleted since. `backup` doesn't copy the key: copy `key.pem` once yourself, somewhere safe.
 
+**Taking an admin's powers away at once.** Removing the role on Discord is not enough: a login keeps the powers it started with until it ends (up to 30 days), and so does every computer linked to it with a code.
+1. The game's owner removes the role on Discord. This comes first, or the person can log in again and have it back.
+2. `sudo python3 /opt/textscape/cloud.py /var/lib/textscape logout DISCORD_ID`. The server can keep running. All their logins end at once, and a link code they made stops working. Their saves stay. (For the ID: Discord's Developer Mode, right-click the person, Copy User ID.)
+3. Run the same command again three minutes later. A login that was already on its way in step 1 can still arrive with the old role.
+4. If they are in a game right now, its host should kick them, or another admin closes it. Orders signed before step 2 still work in that one game, for up to a day.
+
 ## Updating
 When the game's owner says the server changed:
 ```sh
@@ -110,4 +116,4 @@ Games in progress reconnect by themselves within a few seconds. If the server fa
 
 ## Good to know
 - **What the server sees:** players' internet addresses, names, chat, and positions in the game, as any game server does. `server.py` keeps none of it on disk (cloud saves, if on, are section 6). Caddy logs requests only if a `log` directive is added.
-- **Limits:** 16 players a room, 200 rooms, 400 connections. They're set at the top of `server.py`. Cloud saves: 2 MB each (and the one before it), 2 GB in all, at the top of `cloud.py`.
+- **Limits:** 16 players a room, 200 rooms, 400 connections. They're set at the top of `server.py`. Cloud saves: 2 MB each (and the one before it), 2 GB in all, at the top of `cloud.py`. The 2 GB count what is in use (`stats` shows it): `cloud.db` never gets smaller, but the room of deleted saves is used again.

@@ -17,6 +17,7 @@ G.Cosmetics = (function () {
   const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
   const stored = () => unlocks || (unlocks = map(G.Store.get('unlocks', {})));
   const purchases = () => bought || (bought = map(G.Store.get('bought', {})));
+  G.Store.holds(() => { unlocks = bought = null; fresh = fresh.filter(id => has(stored(), id)); });
   const items = () => G.COSMETICS || [];
   const achievements = () => G.ACHIEVEMENTS || [];
   // once for each thing: an effect can run many times a second

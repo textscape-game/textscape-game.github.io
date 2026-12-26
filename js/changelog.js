@@ -12,6 +12,14 @@
 // Letters like c with a caron show as plain c (the game draws ASCII only).
 G.CHANGELOG = [
   {
+    version: '2.1.1',
+    date: '2026-12-26',
+    title: '',
+    changes: [
+      'security fixes',
+    ],
+  },
+  {
     version: '2.1',
     date: '2026-12-25',
     title: '',

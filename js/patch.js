@@ -176,6 +176,7 @@ G.Patch = (function () {
     return JSON.stringify(rec) !== before;
   }
   G.SaveFile.addRecords('patch', { all, merge, reset: () => save({}) });
+  G.Store.holds(() => { rec = null; });
   const summary = () => { const r = all(); return { best: r.best, bestDay: r.bestDay, days: Object.values(r.days).filter(d => d.c >= T.DAY_COUNTS).length, runs: r.runs, bugs: r.bugs, all: pool().length }; };
 
   // ---------- a run (a mode of G.Play, see js/game.js) ----------

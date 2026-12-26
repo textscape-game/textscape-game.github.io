@@ -23,7 +23,34 @@
   const KEYS = ['move1', 'move2', 'move3', 'move4'], SLOTS = ['launch', 'freeze', 'moonshot', 'judgement'];
   // (kill is always the first: a new game starts with it, so nobody is kicked by accident)
   const HAMMER = G.Moves.LIST.filter(m => m.hammer).sort((a, b) => (b.id === 'kill') - (a.id === 'kill'));
-  const set = { who: 'others', dir: 0, force: 1, time: 2, hammer: 0, game: '' };
+  // Who the moves are for: 'others', 'all', 'near' (the nearest in my room), a player's number, or 'gone': the one
+  // who was chosen left. 'gone' is nobody, and stays nobody until I choose again: a choice of one player never turns
+  // into a group by itself. chosen: that very player, not just the number (another game deals the same ones).
+  let who = 'others', chosen = null, lost = null;     // chosen: { p, session, link }; lost: why it is 'gone', a line for me
+  let session = -1;                                   // the game the choices are for
+  const set = {
+    dir: 0, force: 1, time: 2, hammer: 0, game: '',
+    get who() { look(); return who; },
+    set who(v) {
+      const p = typeof v === 'number' ? N.player(v) : null;
+      session = N.session; lost = null;
+      chosen = p && { p, session: N.session, link: N.link };
+      who = typeof v === 'number' && !p ? 'gone' : v;
+      if (who === 'gone') lost = 'Choose who the moves are for (' + G.Binds.first('who') + ').';
+    },
+  };
+  // Is it still the same game, and is the one I chose still in it?
+  function look() {
+    if (chosen && N.player(chosen.p.id) !== chosen.p) {
+      const why = N.session !== chosen.session ? 'This is another game.' : N.link !== chosen.link || !N.connected ? 'The connection was lost.' : chosen.p.name + ' left.';
+      who = 'gone'; chosen = null;
+      lost = why + ' Choose who again (' + G.Binds.first('who') + ').';
+      if (N.connected && G.Cloud.has('admin')) N.say(lost, K.warn);
+    }
+    if (!N.connected || session === N.session) return;
+    session = N.session; set.hammer = 0;             // (a new game: nobody is kicked by accident)
+    if (who === 'all') who = 'others';
+  }
   let slots = null;                      // the moves on the keys
   function keyed() {
     if (!slots) {
@@ -42,44 +69,55 @@
     G.Store.set('adminmoves', slots);
     return had ? 'That key was for ' + had.name + '.' : '';
   }
-  // who: 'others', 'all', 'near' (the nearest in my room) or a player's number
-  function whoList() { return ['others', 'all', 'near'].concat(N.players.map(p => p.id)); }
   function whoName() {
-    if (!whoList().includes(set.who)) set.who = 'others';      // (they left)
-    return set.who === 'others' ? 'everyone else' : set.who === 'all' ? 'everyone' : set.who === 'near' ? 'the nearest' : N.player(set.who).name;
+    const w = set.who;
+    return w === 'others' ? 'everyone else' : w === 'all' ? 'everyone' : w === 'near' ? 'the nearest' : w === 'gone' ? 'nobody' : chosen.p.name;
   }
-  function nextWho(d) { whoName(); const l = whoList(); set.who = l[(l.indexOf(set.who) + d + l.length) % l.length]; }
-  // -> players' numbers
+  function nextWho(d) {
+    const w = set.who, l = ['others', 'all', 'near'].concat(N.players.map(p => p.id));
+    set.who = w === 'gone' ? 'near' : l[(l.indexOf(w) + d + l.length) % l.length];      // (after 'gone' never straight to a group)
+  }
+  // -> { ids: players' numbers, all: everyone in the game, me too } or { no: why there is nobody }
   function targets(move) {
-    whoName();
-    const all = N.players.map(p => p.id);
-    if (set.who === 'near') {
-      const S = G.Play.state, p = S.player, l = (p && N.othersIn(S.netKey, S.roomIndex)) || [];
+    const w = set.who, all = N.players.map(p => p.id), some = (ids, no) => (ids.length ? { ids } : { no });
+    if (w === 'gone') return { no: lost };
+    if (w === 'near') {
+      const S = G.Play.state, p = S.live ? S.player : null, l = (p && N.othersIn(S.netKey, S.roomIndex)) || [];
       const far = (q) => Math.hypot(q.rx + p.w / 2 - p.cx, q.ry + p.h / 2 - p.cy);
-      return l.filter(q => !q.dead).sort((a, b) => far(a) - far(b)).slice(0, 1).map(q => q.id);
+      return some(l.filter(q => !q.dead).sort((a, b) => far(a) - far(b)).slice(0, 1).map(q => q.id), 'Nobody else is in this room.');
     }
-    if (set.who === 'others' || (set.who === 'all' && move.do.some(b => b[0] === 'kick' || b[0] === 'bring'))) return all;
-    return set.who === 'all' ? [N.id].concat(all) : [set.who];
+    if (w === 'all' && !move.do.some(b => b[0] === 'kick' || b[0] === 'bring')) return { ids: [N.id].concat(all), all: true };
+    return some(w === 'others' || w === 'all' ? all : [w], 'Nobody else is here.');
   }
-  // Do it to these players (their numbers). -> a promise of a line for me
+  // Do it to them (what targets() says). -> a promise of a line for me; it fails with a line too (sorry). "done" is
+  // only said when it was: the order went out, the server has kicked them.
   async function perform(move, to, deg) {
     const S = G.Play.state, p = S.live ? S.player : null, dir = DIRS[set.dir][1];
-    if (!to.length) return set.who === 'near' ? 'Nobody else is in this room.' : 'Nobody else is here.';
+    if (to.no) return to.no;
     if (!p && move.do.some(b => b[0] === 'bring')) return 'Only while you are in a level.';
     let blocks = G.Moves.fill(move, {
       dir: deg != null ? deg : dir != null ? dir : Math.round(Math.random() * 360), force: FORCES[set.force][1], time: TIMES[set.time],
       x: p ? Math.round(p.x) : 0, y: p ? Math.round(p.y) : 0,
     });
     // in a public game of an online server the server itself removes them: an edited page can't stay
-    const kick = blocks.find(b => b[0] === 'kick');
-    if (kick && N.mode !== 'p2p' && N.room.public) {
-      const here = { name: 'this server', url: N.server() }, code = N.room.code, wait = kick[1].after || 0;
+    const kick = blocks.find(b => b[0] === 'kick'), jobs = [];
+    if (kick && N.connected && N.mode !== 'p2p' && N.room.public) {
       blocks = blocks.filter(b => b !== kick);
-      const go = () => Promise.all(to.map(id => command(here, { kick: code, id })));
-      if (wait) setTimeout(() => go().catch((e) => N.say(sorry(e, here), K.warn)), wait * 1000); else if (!blocks.length) await go(); else go().catch((e) => N.say(sorry(e, here), K.warn));
+      jobs.push(kickThere(to.ids, kick[1].after || 0));
     }
-    if (blocks.length) await P.order(Object.assign({ move: blocks }, to.length > N.players.length ? {} : { to: to.slice(0, 16) }));
-    return move.name + ': done.';
+    if (blocks.length) jobs.push(P.order(Object.assign({ move: blocks }, to.all ? {} : { to: to.ids.slice(0, 16) })));
+    const lines = await Promise.all(jobs);
+    return lines.find(l => typeof l === 'string') || move.name + ': done.';
+  }
+  // Out of this public game, in so many seconds. Each of them has a ticket (js/passes.js): whoever left, or a game I
+  // am no longer in, is let be. -> undefined, or a line when only some of them are out
+  async function kickThere(ids, wait) {
+    const here = { name: 'this server', url: N.server() }, code = N.room.code, tickets = ids.map(id => P.ticket([id]));
+    if (wait) await new Promise(r => setTimeout(r, wait * 1000));
+    const all = await Promise.allSettled(tickets.map(t => command(here, { kick: code, id: t.to[0].id }, () => P.still(t))));
+    const bad = all.filter(r => r.status === 'rejected');
+    if (bad.length === all.length) throw bad[0].reason;
+    if (bad.length) return 'Kicked ' + (all.length - bad.length) + ' of ' + all.length + '. ' + sorry(bad[0].reason, here);
   }
   const tell = (promise) => promise.then((t) => { if (!/done\.$/.test(t)) N.say(t, K.warn); }, (e) => N.say(sorry(e), K.warn));
   const act = () => HAMMER[set.hammer % HAMMER.length];
@@ -88,14 +126,16 @@
   function play(S) {
     G.Hammer.update(S);
     if (!G.Cloud.has('admin') || !N.connected || S.fromEditor) return;
-    if (set.game !== N.room.code) { set.game = N.room.code; set.hammer = 0; set.who = 'others'; }
+    look();
+    set.game = N.room.code;
     const hit = G.Input.state.hit;
     if (S.mode && S.mode.busy && S.mode.busy(S)) return;      // (the mode reads the keys itself)
     if (hit.who) nextWho(1);
     if (hit.hammerdo) nextAct(1);
     if (hit.hammer && S.player.state !== 'dead') {
+      const move = act(), t = P.ticket();                 // (what it does, and where, is settled when it is swung)
       G.Hammer.swing(S, (under, dir) => {
-        if (under.length) tell(perform(act(), under.map(q => q.id), dir > 0 ? 40 : 140));   // (launched ahead)
+        if (under.length) tell((async () => { P.still(t); return perform(move, { ids: under.map(q => q.id) }, dir > 0 ? 40 : 140); })());   // (launched ahead)
       });
     }
     KEYS.forEach((k, i) => {
@@ -108,7 +148,7 @@
     if (!G.Cloud.has('admin') || !N.connected || S.fromEditor) return;
     const b = G.Binds, m = act(), hot = m.do.some(q => q[0] === 'kick');
     const parts = [[b.first('hammer') + ' ', K.accent], [hot ? m.name.toUpperCase() : m.name.toLowerCase(), hot ? K.error : K.text],
-      ['  ' + b.first('who') + ' ', K.accent], [whoName().slice(0, 13), K.text]];
+      ['  ' + b.first('who') + ' ', K.accent], [whoName().slice(0, 13), set.who === 'gone' ? K.error : K.text]];
     let col = 1;
     const row = CFG.VIEW_TOP + CFG.VIEW_ROWS - (G.Settings.counter && G.Settings.counterAt === 'bl' ? 2 : 1);
     r.fillCells(0, row, parts.reduce((n, q) => n + q[0].length, 2), 1, G.bgA(0.7));
@@ -132,12 +172,14 @@
       throw new Refused(Object.prototype.hasOwnProperty.call(WHY, d.err) ? WHY[d.err] : 'That server said no.');
     } finally { clearTimeout(t); }
   }
-  // one order for one online server
-  async function command(server, what) {
+  // one order for one online server. still: throws when it is too late for it, asked before it is signed and before it goes out
+  async function command(server, what, still) {
+    if (still) still();
     const paper = await G.Cloud.paper('/order', { server: new URL(server.url).origin, do: what });
+    if (still) still();
     return fetchJson(server.url.replace(/\/+$/, '') + '/admin', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ s: paper.s, g: paper.g }) });
   }
-  const sorry = (e, server) => (e instanceof Refused ? e.message : e && e.why === 'what' ? WHY.what : G.Cloud.why(e) || (server ? "Can't reach " + server.name + '.' : 'That did not work.'));
+  const sorry = (e, server) => (e instanceof Refused || e instanceof P.Stale ? e.message : e && e.why === 'what' ? WHY.what : G.Cloud.why(e) || (server ? "Can't reach " + server.name + '.' : 'That did not work.'));
 
   const scene = {
     enter(arg) {
@@ -146,6 +188,7 @@
       this.msg = ''; this.confirm = ''; this.t = 0;
       this.games = this.games || []; this.gamesT = -1e9; this.loading = false;
       this.chosen = null;                // the public game that is open: { code, url, players: [[id, name]] or null }
+      this.lost = null;                  // (what was said about the player who left)
       this.menu = new G.GroupMenu([
         { group: HERE, items: this.hereRows() },
         { group: MOVES, items: this.moveRows() },
@@ -182,7 +225,7 @@
         { label: 'Time', dim, note: 'How long freeze, reverse and invincible last.', value: () => G.Moves.secs(TIMES[set.time]), change: need((d) => { set.time = G.clamp(set.time + d, 0, TIMES.length - 1); }) },
         { label: 'Ban Hammer', dim, note: 'What it does to who it hits. Swing: ' + key('hammer') + ', next: ' + key('hammerdo'), value: () => act().name.toLowerCase(), change: need(nextAct) },
         { label: 'Big letters...', dim, note: 'On the screen of everyone in this game.', action: need(() => this.write('Big letters:', (v) => P.order({ text: v }).then(() => 'Sent.'))) },
-        { label: 'All effects off', dim, note: 'Also ends what lasts: freezes, reversed keys...', action: need(() => { P.off(); this.say('All off.'); }) },
+        { label: 'All effects off', dim, note: 'Also ends what lasts: freezes, reversed keys...', action: need(() => this.job(P.off())) },
       ];
     },
     moveRows() {
@@ -279,6 +322,7 @@
       this.menu.update();
       if (G.Game.current !== scene) return;
       if (this.menu.sel !== before) { this.confirm = ''; this.msg = ''; }
+      if (set.who !== 'gone') this.lost = null; else if (N.connected && this.lost !== lost) { this.lost = lost; this.say(lost); }
       if (open.has(GAMES)) this.refresh();
     },
     draw() {

@@ -56,6 +56,7 @@ G.Share = (function () {
   function keep(lv) {
     const own = mine(lv) || G.Custom.create(lv, lv.name);
     G.Game.setScene('select', { mode: 'play', at: 'c:' + own.id });
+    if (G.Store.failed() || !G.Store.available()) G.Game.current.flash('Not saved: browser storage is full or blocked.');
   }
 
   // ---------- the question, over the title screen ----------

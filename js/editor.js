@@ -401,7 +401,8 @@ G.Editor = (function () {
         const d = sanitize(JSON.parse(txt));
         const lvl = G.Custom.create(d, d.name);
         openLevel(lvl.id, 0);
-        flash('Imported "' + lvl.name + '" as a new level.');
+        if (G.Store.failed() || !G.Store.available()) flash('Imported, but NOT saved: browser storage is full or blocked.', true);
+        else flash('Imported "' + lvl.name + '" as a new level.');
       } catch (e) {
         flash('Import failed: ' + e.message, true);
       }

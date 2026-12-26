@@ -91,5 +91,7 @@ G.Hammer = (function () {
     },
     stop() { mine = null; },
   });
-  return { onEvent, swing, update, under, EVERY, DOWN, get swings() { return swings; } };
+  // Another game, or new numbers in this one (js/net.js): a swing on its way down belongs to the old one.
+  function left() { mine = null; swings.clear(); }
+  return { onEvent, swing, update, under, left, EVERY, DOWN, get swings() { return swings; } };
 })();

@@ -1388,8 +1388,9 @@
       }
       if (inp.hit.confirm) {
         try {
-          this.msg = G.SaveFile.describe(G.Move.answer(true) || {});
-          this.msgColor = K.good;
+          const got = G.Move.answer(true) || {};
+          this.msg = G.SaveFile.describe(got);
+          this.msgColor = got.problem ? K.warn : K.good;
         } catch (e) {
           this.msg = 'Could not bring them: ' + e.message + '.';
           this.msgColor = K.warn;

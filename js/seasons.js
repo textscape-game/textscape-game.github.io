@@ -42,6 +42,7 @@ G.Seasons = (function () {
   }
   const load = () => data || (data = clean(G.Store.get('seasons', {})));
   const save = () => G.Store.set('seasons', data);
+  G.Store.holds(() => { data = null; });
   function merge(raw) {
     const m = clean(raw), d = load(), before = JSON.stringify(d);
     for (const n of NAMES) if (m[n]) d[n] = true;

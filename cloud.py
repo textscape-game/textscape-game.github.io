@@ -55,7 +55,7 @@ DAY = 86400
 SESSION_DAYS, ADMIN_DAYS = 90, 30
 MAX_SAVE = 2 * 1024 * 1024      # letters in a packed save
 MAX_SMALL = 4096                # every other request
-MAX_DB = 2 * 1024 * 1024 * 1024 # bytes of all accounts together: no uploads beyond this
+MAX_DB = 2 * 1024 * 1024 * 1024 # bytes of all accounts together: no upload may make it more than this
 BODY_WITHIN = 60                # seconds for a whole upload
 MAX_UPLOADS = 8                 # at the same time
 LOGIN_WITHIN, TICKET_WITHIN = 600, 120   # seconds
@@ -139,6 +139,14 @@ class Store:
     def size(self):
         return os.path.getsize(self.path)
 
+    @staticmethod
+    def used(db):
+        """Bytes really in use. The file never gets smaller: what was deleted leaves free pages in it, which the
+        next saves fill first. In a transaction this counts what it has changed so far. (Three numbers from the
+        file's header: no work.)"""
+        pages, free, size = (db.execute('PRAGMA ' + what).fetchone()[0] for what in ('page_count', 'freelist_count', 'page_size'))
+        return (pages - free) * size
+
     # ---------- sessions ----------
     @staticmethod
     def _session(db, user, grants, ends):
@@ -221,7 +229,9 @@ class Store:
         return {'rev': row['rev'], 'at': row['prev_saved' if before else 'saved'], 'data': data}
 
     def save(self, user, rev, data):
-        """rev: the save this computer last saw. Another one there now: no, until the player has heard."""
+        """rev: the save this computer last saw. Another one there now: no, until the player has heard.
+        Too much for MAX_DB: no, and nothing has changed. That is looked at with the new save in place and before
+        anybody else can write, so uploads at the same time can't get past it together."""
         now = int(time.time())
 
         def work(db):
@@ -230,8 +240,12 @@ class Store:
                 raise No(401, 'login')
             if row['save'] is not None and row['rev'] != rev:
                 raise No(409, 'newer', rev=row['rev'], at=row['saved'])
+            before = self.used(db)
             db.execute('UPDATE users SET prev = save, prev_saved = saved, save = ?, saved = ?, rev = rev + 1 WHERE id = ?',
                        (data, now, user))
+            after = self.used(db)
+            if after > MAX_DB and after > before:       # (one that takes no more room than what it replaces is fine)
+                raise No(507, 'full')
         self.run(work)
         return self.about(user)
 
@@ -597,10 +611,12 @@ class Cloud:
             raise No(400, 'json')
         if len(data) > MAX_SAVE:
             raise No(413, 'big')
-        if self.store.size() > MAX_DB:
-            self.log('cloud: the accounts file is full (MAX_DB in cloud.py): uploads are refused')
-            raise No(507, 'full')
-        return self.store.save(who['user'], rev, data)
+        try:
+            return self.store.save(who['user'], rev, data)
+        except No as e:
+            if e.status == 507:
+                self.log('cloud: the accounts file is full (MAX_DB in cloud.py): an upload was refused')
+            raise
 
     def do_forget_save(self, h, who, body):
         self.store.forget_save(who['user'])
@@ -728,7 +744,8 @@ def main(args):
     if args[1] == 'stats':
         with closing(store.open()) as db:
             users, saves = db.execute('SELECT COUNT(*), COUNT(save) FROM users').fetchone()
-        print('%d accounts, %d with a save, %.1f MB' % (users, saves, store.size() / 1e6))
+            used = store.used(db)
+        print('%d accounts, %d with a save, %.1f MB in use of %.0f (the file: %.1f MB)' % (users, saves, used / 1e6, MAX_DB / 1e6, store.size() / 1e6))
     elif args[1] == 'backup':                   # (a plain copy could catch the file halfway through a change)
         if os.path.exists(args[2]):
             print('That file is there already: pick another name.')

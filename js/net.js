@@ -49,6 +49,10 @@ G.Net = (function () {
   let mode = 'server';              // how this game connects: 'server' or 'p2p' (then ws is a G.P2P link)
   let want = null;                  // what we are trying to do: { host: true, public } or { code }
   let room = null;                  // the game we are in: { code, public, name, p2p }
+  // What was started in one game must not go on in the next (js/passes.js, js/admin.js), and players' numbers
+  // are good for one connection only (peer-to-peer, the next host deals them again).
+  let session = 0;                  // goes up when a game is left or another one begun; a connection that comes back keeps it
+  let link = 0;                     // goes up with every connection
   let tryStart = 0, tryAt = 0, awakeT = 0;
   let attempt = 0, fails = 0;       // fails: quick failures in a row (see probeServer)
   const probe = { busy: false, at: 0, next: 0 };
@@ -162,6 +166,7 @@ G.Net = (function () {
     return cfg;
   }
   function saveConf() { G.Store.set('net', { name: cfg.name, public: cfg.public, p2p: cfg.p2p, server: cfg.srv }); }
+  G.Store.holds(() => { cfg = null; });
   // The Server row: pick another of the website's servers (by id, or d = +1 / -1 to step).
   function pickServer(to) {
     const l = choices();
@@ -323,14 +328,19 @@ G.Net = (function () {
     if (s) { try { s.close(); } catch (e) { /* ignore */ } }
     status = 'off'; myId = 0; forgetPlayers(); pendingGo = null; want = null; room = null; hostName = null; cur = null;
     error = msg || '';
+    session++;
+    if (G.Passes) G.Passes.left();
+    if (G.Hammer) G.Hammer.left();
   }
   function leave() {
     const was = status === 'on' || status === 'reconnecting';
     stop('');
     if (was) say('left the game', K.textDim);
   }
+  // -> false: it didn't go out (no connection, or it is closing)
   function send(o) {
-    if (ws && ws.readyState === 1) { try { ws.send(JSON.stringify(o)); } catch (e) { /* closing */ } }
+    if (!ws || ws.readyState !== 1) return false;
+    try { ws.send(JSON.stringify(o)); return true; } catch (e) { return false; /* closing */ }
   }
 
   function onMessage(raw) {
@@ -346,10 +356,11 @@ G.Net = (function () {
         const asked = room ? room.code : want && want.code;
         if (asked && cleanCode(m.room) !== asked) { stop('That host answered for another game. Not joined.'); break; }
         const again = !!room;
-        myId = m.id | 0; status = 'on'; error = ''; forgetPlayers(); want = null;
+        myId = m.id | 0; status = 'on'; error = ''; forgetPlayers(); want = null; link++;
         room = { code: cleanCode(m.room), public: m.public === true, name: cleanText(m.name, 24) || 'a game', p2p: mode === 'p2p' };
         room.host = room.p2p ? 1 : m.host | 0;   // who may kick (0: a server from before 2.0.1, nobody can)
         for (const p of Array.isArray(m.players) ? m.players : []) addPlayer(p);
+        if (again) { if (G.Passes) G.Passes.linked(); if (G.Hammer) G.Hammer.left(); }
         const n = players.size;
         // peer-to-peer: the host always has id 1. A different host after getting back in = the game moved.
         const h = room.p2p ? (myId === 1 ? conf().name : (players.get(1) || {}).name || '') : '';
@@ -677,7 +688,7 @@ G.Net = (function () {
   }
 
   // ---------- events, chat, following a friend ----------
-  function event(e) { if (status === 'on') send(Object.assign({ t: 'ev' }, e)); }
+  function event(e) { return status === 'on' && send(Object.assign({ t: 'ev' }, e)); }   // (false: it didn't go out)
   function onEvent(m) {
     const p = players.get(m.id);
     if (!p) return;
@@ -896,6 +907,8 @@ G.Net = (function () {
     get players() { return Array.from(players.values()); },
     player: (id) => players.get(id) || null,
     get id() { return myId; },
+    get session() { return session; },
+    get link() { return link; },
     get feed() { return feed.map(f => f.text); },
     get log() { return log.map(m => m.text); },
   };

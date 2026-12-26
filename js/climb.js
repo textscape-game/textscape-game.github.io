@@ -116,6 +116,7 @@ G.Climb = (function () {
     return JSON.stringify(rec) !== before;
   }
   G.SaveFile.addRecords('climb', { all, merge, reset: () => save({}) });
+  G.Store.holds(() => { rec = null; });
   const summary = () => { const r = all(); return { best: r.best, bestDay: r.bestDay, runs: r.runs }; };
 
   // ---------- a run (a mode of G.Play, see js/game.js) ----------
@@ -139,10 +140,10 @@ G.Climb = (function () {
     m.room = (S) => { m.y = m.py = S.room.ph; m.x0 = S.player.x; };
     m.update = (S, dt) => {
       m.py = m.y;
-      const p = S.player, feet = p.y + p.h, invincible = G.Settings.invincible;
+      const p = S.player, feet = p.y + p.h, rules = S.world.settings;   // (G.Settings with an admin's laid over)
       if (m.res || S.hold > 0 || p.state === 'dead') return;
       if (p.onGround) m.cells = Math.max(m.cells, Math.floor((floorY - feet) / C));
-      dt *= G.Settings.speed;
+      dt *= rules.speed;
       if (m.wait == null && (Math.abs(p.x - m.x0) > 1 || feet < floorY)) m.wait = T.DELAY;
       if (m.wait == null) return;
       if (m.wait > 0) m.wait -= dt;
@@ -151,7 +152,7 @@ G.Climb = (function () {
         m.y -= Math.min(T.MAX_SPEED, T.SPEED + m.age * T.PER_SECOND + m.cells * T.PER_CELL) * C * dt;
       }
       m.y = Math.min(m.y, feet + T.MAX_BELOW * C);
-      if (invincible) m.y = Math.max(m.y, feet);   // (it stays at your feet)
+      if (rules.invincible) m.y = Math.max(m.y, feet);   // (it stays at your feet)
       else if (feet > m.y + T.FORGIVE * C) { m.caught = true; p.die(S.world); }
     };
     // The run is over, however it ended: the score is saved, once.

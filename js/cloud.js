@@ -178,7 +178,9 @@ G.Cloud = (function () {
     const d = await ask('GET', before ? '/before' : '/save');
     const text = await G.Pack.unpack(String(d.data), UNPACKED);
     const got = G.SaveFile.apply(text);
-    if (!before) seen(d.rev);
+    // Seen only when all of it is kept here: else the next upload has to ask before it replaces that one.
+    if (!before && !got.problem) seen(d.rev);
+    if (got.problem === 'full') return 'Not loaded: storage is full. Your saves stay online.';
     return G.SaveFile.describe(got).replace('in that file', 'there');
   });
   const removeSave = () => run(async () => {

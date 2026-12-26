@@ -263,6 +263,7 @@ G.Stats = (function () {
     return grew;
   }
   window.addEventListener('pagehide', flush);
+  G.Store.holds(() => { data = null; dirty = false; });
   return {
     get, add, flush, markFlawless, merge,
     all: () => copy(load()),

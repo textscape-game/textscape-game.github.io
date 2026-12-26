@@ -58,6 +58,21 @@ G.Passes = (function () {
   }
   const same = (a, b) => !!a && !!b && a.place === b.place && a.room === b.room;
 
+  // ---------- what belongs to the game I'm in ----------
+  // G.Net calls these. left(): I left the game, or am on my way into another one. Everything here is about that
+  // game and its players' numbers, and in the next one the same numbers are other people.
+  function left() {
+    effects.clear(); todo = []; timed = [];
+    ask = noPass(); self = {};
+    close(GONE);
+  }
+  // linked(): the connection is back. The same game, but everybody's number may be new: what an admin did to me ends
+  // (as when I leave), and the effects wait until that admin says them again, which comes at once (greet).
+  function linked() {
+    todo = []; timed = []; self = {};
+    for (const e of effects.values()) { e.old = true; e.seen = now(); }
+  }
+
   // ---------- papers from others ----------
   function onEvent(m, p) {
     const t = now();
@@ -78,33 +93,41 @@ G.Passes = (function () {
   }
 
   // ---------- an admin's effects ----------
-  const effects = new Map();              // the admin's number -> { on, n, seen }
-  let todo = [];                          // blocks still to happen to me: { from: the admin's number, name, at: when, b }
-  let timed = [];                         // ...and those that last: { from, b, ends }
+  const effects = new Map();              // the admin's number -> { on, n, seen, old: said before the connection broke }
+  let todo = [];                          // pending blocks: { from: admin, n: order number, name, at, b }
+  let timed = [];                         // ...and those that last: { from, n, b, ends }
   const LATE = 1.5;                       // seconds a block can wait for its moment (a wipe, a countdown, a menu)
   let big = null;                         // { lines, t: until when }
   // d: a real order from player p (me: an object of our own). True if it was about the effects.
   function obey(d, p, name) {
     const o = d.do || {};
     if (o.on && typeof o.on === 'object') {
+      // Verification can finish out of order. An older reset still cancels earlier moves,
+      // even when a newer speed or gravity setting has already been applied.
+      const is = describe(o.on);
+      let some = false;
+      if (!is && d.n > (p.offN || 0)) {
+        p.offN = d.n;
+        some = drop(d.id, d.n);
+      }
       if (d.n <= (p.onN || 0)) return false;
       p.onN = d.n; p.on = o.on; p.onAt = d.at;
-      const before = effects.get(d.id), was = before ? describe(before.on) : '', is = describe(o.on);
+      const before = effects.get(d.id), was = before ? describe(before.on) : '';
       if (is) effects.set(d.id, { on: o.on, n: d.n, seen: now() }); else effects.delete(d.id);
-      const some = !is && drop(d.id);        // (all off: what they did to me ends too)
       if (is !== was || some) N().say(is ? name + ': ' + is : name + ' turned the effects off', K.accent2);
       return true;
     }
-    if (d.n <= (p.onceN || 0)) return false;
+    // (papers are checked side by side: a move from before "all off" can come out after it)
+    if (d.n <= (p.onceN || 0) || (d.n < (p.offN || 0) && typeof o.text !== 'string')) return false;
     p.onceN = d.n;
     if (Array.isArray(o.move)) {
       const blocks = G.Moves.clean(o.move), to = Array.isArray(o.to) ? o.to : null, me = !to || to.includes(N().id), t = now();
-      if (me) for (const b of blocks) todo.push({ from: d.id, name, at: t + b.after, b });
+      if (me) for (const b of blocks) todo.push({ from: d.id, n: d.n, name, at: t + b.after, b });
       if (todo.length > 40) todo.splice(0, todo.length - 40);
       const what = G.Moves.words(blocks), p1 = (id) => { const q = N().player(id); return id === N().id ? 'you' : q ? q.name : 'someone'; };
       if (what) N().say(name + ': ' + what + ' (' + (!to ? 'everyone' : to.length > 3 ? (me ? 'you and ' + (to.length - 1) + ' more' : to.length + ' players') : to.map(p1).join(', ')) + ')', K.accent2);
     } else if (Number.isInteger(o.launch)) {
-      if (o.launch === 0 || o.launch === N().id) todo.push({ from: d.id, name, at: now(), b: { k: 'push', random: true } });
+      if (o.launch === 0 || o.launch === N().id) todo.push({ from: d.id, n: d.n, name, at: now(), b: { k: 'push', random: true } });
       const q = N().player(o.launch);
       N().say(name + ' launched ' + (o.launch === 0 ? 'everyone' : o.launch === N().id ? 'you' : q ? q.name : 'someone'), K.accent2);
     } else if (typeof o.text === 'string') bigText(o.text, name);
@@ -121,21 +144,21 @@ G.Passes = (function () {
   }
   // The effects on me right now (null: none). Several admins: the last word counts.
   function current() {
-    if (!effects.size) return null;
-    if (!N().connected) { effects.clear(); return null; }
+    if (!effects.size || !N().connected) return null;
     let best = null;
     for (const [id, e] of effects) {
-      const gone = id !== N().id && (!N().player(id) || now() - e.seen > SILENT || N().isMuted({ id }));
+      const gone = e.old ? now() - e.seen > SILENT : id !== N().id && (!N().player(id) || now() - e.seen > SILENT || N().isMuted({ id }));
       if (gone) { effects.delete(id); if (!effects.size) N().say('the effects are over', K.textDim); }
-      else if (!best || e.n > best.n) best = e;
+      else if (!e.old && (!best || e.n > best.n)) best = e;
     }
     return best && best.on;
   }
   // Is this admin still here, and not muted? What they did to me ends with them.
   const holds = (id) => id === N().id || (!!N().player(id) && !N().isMuted({ id }));
-  function drop(id) {
+  function drop(id, cutoff) {
     const n = todo.length + timed.length;
-    todo = todo.filter(q => q.from !== id); timed = timed.filter(q => q.from !== id);
+    const keep = q => q.from !== id || q.n > cutoff;
+    todo = todo.filter(keep); timed = timed.filter(keep);
     return n > todo.length + timed.length;
   }
   // On every tick in a game, whatever is on the screen: the blocks that need no level.
@@ -147,7 +170,7 @@ G.Passes = (function () {
       if (!holds(q.from)) continue;
       if (q.at > t) { wait.push(q); continue; }
       const { b } = q;
-      if (b.secs) timed.push({ from: q.from, b, ends: q.at + b.secs });
+      if (b.secs) timed.push({ from: q.from, n: q.n, b, ends: q.at + b.secs });
       else if (b.k === 'text') bigText(b.text, q.name);
       else if (b.k === 'kick') { if (q.from !== N().id) { todo = []; timed = []; N().sentOut('admin'); return; } }
       else if (t - q.at < LATE) wait.push(q);       // (the rest happens in the level: once())
@@ -159,12 +182,13 @@ G.Passes = (function () {
     const { b } = q, p = S.player, dead = p.state === 'dead';
     if (b.k === 'shake') { S.world.shake(b.amt, b.len); return; }
     if (dead) return;
-    mark(S);
-    if (b.k === 'push') { if (b.random) p.launched(S.world); else p.launched(S.world, b.deg, b.force); }
-    else if (b.k === 'die') G.Play.giveUp();
+    // (the run is marked when something really happens, and before it does: a death looks at the mark)
+    if (b.k === 'push') { mark(S); if (b.random) p.launched(S.world); else p.launched(S.world, b.deg, b.force); }
+    else if (b.k === 'die') { mark(S); G.Play.giveUp(); }
     else if (b.k === 'bring') {
       const who = N().player(q.from), x = Math.round(b.x), y = Math.round(b.y);
       if (!who || who.lv !== S.netKey || who.r !== S.roomIndex || x + p.w > S.room.pw || y + p.h > S.room.ph || G.Physics.solidRect(S.room, x, y, p.w, p.h)) return;
+      mark(S);
       p.x = x; p.y = y; p.state = 'normal'; p.dashTimer = 0; p.slide = false;
       p.vx = p.vy = p.remX = p.remY = 0;
       p.savePrev();
@@ -192,14 +216,14 @@ G.Passes = (function () {
       const t = now(), go = todo.filter(q => q.at <= t && !q.b.secs && q.b.k !== 'text' && q.b.k !== 'kick' && holds(q.from));
       if (go.length) { todo = todo.filter(q => !go.includes(q)); for (const q of go) if (S.live) once(q, S); }
     }
-    const on = current(), mine = timed.filter(q => q.ends > now() && holds(q.from));
-    if (mine.length) mark(S);
-    if (!on && !mine.some(q => q.b.k === 'rules')) return base;
-    mark(S);
+    // (rules that change nothing are none; and nothing has happened yet while the run waits for its countdown)
+    const on = current(), here = timed.filter(q => q.ends > now() && holds(q.from) && (q.b.k !== 'rules' || describe(q.b, true)));
+    if ((on || here.length) && !(S.hold > 0)) mark(S);
+    if (!on && !here.some(q => q.b.k === 'rules')) return base;
     Object.assign(mix, base);
     mix.gravity = 1;
     if (on) lay(on, base);
-    for (const q of mine) if (q.b.k === 'rules') lay(q.b, base);   // (one player's own over everybody's)
+    for (const q of here) if (q.b.k === 'rules') lay(q.b, base);   // (one player's own over everybody's)
     return mix;
   }
   function lay(on, base) {
@@ -215,7 +239,7 @@ G.Passes = (function () {
   function bigText(text, from) {
     const t = G.toAscii(text).slice(0, 60).trim();
     if (!t) return;
-    big = { lines: G.UI.wrap(t, Math.floor(CFG.VIEW_COLS / 2) - 2).slice(0, 4), t: now() + TEXT_FOR };
+    big = { lines: G.UI.wrap(t, Math.floor(CFG.VIEW_COLS / 2) - 2).slice(0, 4), t: now() + TEXT_FOR, session: N().session };
     N().say((from ? from + ': ' : '') + t, K.accent2, 10);
   }
   // over whatever is on the screen (js/game.js); every letter twice as big
@@ -237,7 +261,7 @@ G.Passes = (function () {
     drawTimed();
     if (!big) return;
     const left = big.t - now();
-    if (left <= 0) { big = null; return; }
+    if (left <= 0 || (N().connected && big.session !== N().session)) { big = null; return; }   // (words with a kick stay; the next game is another one)
     const R = G.Render, a = Math.min(1, left / 0.5, (TEXT_FOR - left) / 0.15), top = CFG.VIEW_TOP + 5, n = big.lines.length;
     R.fillCells(0, top - 1, CFG.VIEW_COLS, n * 2 + 2, G.bgA(0.85 * a));
     big.lines.forEach((l, i) => {
@@ -249,91 +273,166 @@ G.Passes = (function () {
   }
 
   // ---------- mine: a pass for my special look and the hammer ----------
-  let pass = null, passT = -1e9, asking = false;   // pass: { at: here(), s, g }
+  const noPass = () => ({ pass: null, t: -1e9, busy: false });   // pass: { at: here(), link, s, g }
+  let ask = noPass();                     // (a new one in every game: an answer that comes late finds the old one)
+  const passFor = (at) => (ask.pass && same(ask.pass.at, at) && ask.pass.at.id === at.id ? ask.pass : null);
+  function showPass() { ask.pass.link = N().link; N().event({ k: 'pass', s: ask.pass.s, g: ask.pass.g }); }
   function wantPass(at) {
-    if (pass && same(pass.at, at) && pass.at.id === at.id) return;
-    if (asking || now() - passT < RETRY || !(G.Cosmetics.special() || C().has('admin'))) return;   // (an admin's hammer needs it too)
-    asking = true; passT = now();
+    if (passFor(at)) { if (ask.pass.link !== N().link) showPass(); return; }   // (reconnected with the same number: nobody has it now)
+    if (ask.busy || now() - ask.t < RETRY || !(G.Cosmetics.special() || C().has('admin'))) return;   // (an admin's hammer needs it too)
+    const a = ask;
+    a.busy = true; a.t = now();
     C().paper('/pass', at).then((d) => {
-      asking = false;
+      a.busy = false;
+      if (a !== ask) return;                 // (another game by now)
       const h = here();
-      if (!d || !h || !same(h, at) || h.id !== at.id) { passT = -1e9; return; }   // (another game by now: ask again)
-      pass = { at, s: d.s, g: d.g };
-      N().event({ k: 'pass', s: d.s, g: d.g });
-    }, () => { asking = false; });
+      if (!d || !h || !same(h, at) || h.id !== at.id) { a.t = -1e9; return; }   // (another number by now: ask again)
+      a.pass = { at, s: d.s, g: d.g };
+      showPass();
+    }, () => { a.busy = false; });
+  }
+
+  // ---------- mine: orders, and which game they are for ----------
+  // Signing takes a moment (or fifteen seconds), and I may be somewhere else by then. So an order gets a ticket when
+  // it is asked for: this game, this connection, and the very players (not just their numbers). still() looks at it
+  // again before the order is signed, and again before it is sent. A Stale one is thrown away, and I am told.
+  class Stale extends Error {}            // its message is a line for me (54 letters at most)
+  const GONE = 'Not done: that was for a game you left.';
+  function ticket(to) {
+    const at = here();
+    if (!at) throw new Stale('Not done: you are in no game.');
+    return { at, session: N().session, link: N().link, to: to ? to.map(id => ({ id, p: N().player(id), me: id === N().id })) : null };
+  }
+  // -> the numbers of those who are still here (null: everyone); throws a Stale
+  function still(t) {
+    const h = here();
+    if (!h && N().session === t.session) throw new Stale('Not done: the connection was lost.');
+    if (!h || N().session !== t.session || !same(h, t.at)) throw new Stale(GONE);
+    if (N().link !== t.link || h.id !== t.at.id) throw new Stale('Not done: the connection was lost meanwhile.');
+    if (!t.to) return null;
+    const to = t.to.filter(q => q.me || (q.p && N().player(q.id) === q.p));
+    if (!to.length) throw new Stale('Not done: ' + (t.to.length === 1 && t.to[0].p ? t.to[0].p.name : 'they') + ' left.');
+    return to.map(q => q.id);
+  }
+  let self = {};                          // (obey() keeps the last order's number here)
+  // The orders for this game, signed one after the other: they are numbered, and one that overtakes another would make
+  // players skip it. jobs: { what, t: its ticket, yes, no }; the first one is being signed (busy). A new line in every game.
+  const MANY = 4;                         // keys pressed faster than the server signs: more than this aren't taken
+  const noLine = () => ({ jobs: [], busy: false, again: 0 });
+  let line = noLine();
+  // -> a promise; fails with a Stale or with G.Cloud's error
+  function order(what) {
+    return new Promise((yes, no) => {
+      const t = ticket(what.to);
+      if (stuck()) throw stuck();
+      if (line.jobs.length >= MANY) throw new Stale('Not done: too many at once.');
+      line.jobs.push({ what, t, yes, no });
+      next();
+    });
+  }
+  // "All off" is a job of its own (off: its promise). What was ordered before it ends with it; what comes later, a new
+  // setting or a new freeze, waits behind it and can't take its place. When it doesn't get through, it stays the first
+  // and is tried again, up to its time (until); what waited behind it is refused then, and so is what comes meanwhile
+  // (stuck: why): it may not overtake it, nor happen much later.
+  const TRY = 60, FINAL = ['login', 'grants', 'nokey', 'what'];   // seconds; what G.Cloud says when trying again is no use
+  const stuck = () => (line.jobs.length ? line.jobs[0].failed : null);
+  // -> a promise of a line for me, when the others have heard it; it always ends, and fails as order() does
+  function off() {
+    const m = mine, last = line.jobs[line.jobs.length - 1];
+    m.want = {};
+    if (last && last.off) return last.off;                // (nothing was ordered since: it is the same one)
+    const j = { what: { on: {} }, until: now() + TRY };
+    j.off = new Promise((yes, no) => { ticket(); j.yes = yes; j.no = no; line.jobs.push(j); })
+      .then((d) => { heard(m, '{}', d); return 'All off.'; });
+    next();
+    return j.off;
+  }
+  // the first job, if it's time for it
+  function next() {
+    const l = line, j = l.jobs[0];
+    if (!j || l.busy || now() < l.again) return;
+    l.busy = true; j.failed = null;
+    send(l, j).then((d) => { l.jobs.shift(); j.yes(d); }, (e) => {
+      if (l !== line) return;                             // (close() has told them)
+      if (!j.off || FINAL.includes(e.why) || now() >= j.until) { l.jobs.shift(); j.no(e); return; }
+      const cut = e instanceof Stale;                     // (the connection: closing, or back already)
+      j.failed = e; l.again = now() + (cut ? 1 : 3);
+      if (!cut) mine.failT = now();
+      for (const q of l.jobs.splice(1)) {
+        if (!q.off) { q.no(e); continue; }
+        const { yes, no } = j;                            // (a later "all off": this one is now both)
+        j.yes = (d) => { yes(d); q.yes(d); }; j.no = (x) => { no(x); q.no(x); }; j.until = q.until;
+      }
+    }).then(() => { l.busy = false; if (l === line) next(); });
+  }
+  async function send(l, { what, t }) {
+    t = t || ticket();                                    // ("all off" is for whoever is here when it goes out)
+    const to = still(t), d = await C().paper('/order', Object.assign({ do: to ? Object.assign({}, what, { to }) : what }, t.at));
+    still(t);
+    if (l !== line) throw new Stale(GONE);
+    if (N().event({ k: 'order', s: d.s, g: d.g }) === false) throw new Stale('Not done: the connection was lost.');
+    obey(JSON.parse(d.s), self, 'you');
+    return { at: t.at, link: t.link, s: d.s, g: d.g };
+  }
+  // My part in this game is over: whoever still waits for an order hears why.
+  function close(why) {
+    const l = line;
+    mine = nothing(); line = noLine();
+    for (const j of l.jobs) j.no(new Stale(why));
   }
 
   // ---------- mine: an admin's effects ----------
-  let want = {}, told = '{}', toldAt = null, toldPaper = null, toldT = 0, sending = false, failT = -1e9;
-  const self = {};                        // (obey() keeps the last order's number here)
-  const idle = () => !Object.keys(want).length;
+  // want: what the panel has on. told: what the others have heard (JSON), with paper, when and over which connection.
+  // A new one in every game: nothing is on there.
+  const nothing = () => ({ want: {}, told: '{}', paper: null, link: 0, t: 0, sending: false, failT: -1e9 });
+  let mine = nothing();
+  const idle = () => !Object.keys(mine.want).length;
   // what the panel sets: { gravity: 0.5, ... }; a value that is off or normal is left out
   function set(name, v) {
-    want = Object.assign({}, want);
-    if (v === false || v === 1) delete want[name]; else want[name] = v;
+    mine.want = Object.assign({}, mine.want);
+    if (v === false || v === 1) delete mine.want[name]; else mine.want[name] = v;
   }
-  const off = () => { want = {}; told = null; };   // (told: said in any case, it also ends what lasts)
-  // One order for this game -> a promise; fails with G.Cloud's error. One after the other: they are numbered,
-  // and one that overtakes another would make players skip it.
-  let line = Promise.resolve(), waiting = 0;
-  function order(what) {
-    if (waiting >= 4) return Promise.resolve();       // (keys pressed faster than the server signs)
-    waiting++;
-    const p = line.then(() => send(what));
-    line = p.then(() => { waiting--; }, () => { waiting--; });
-    return p;
+  function heard(m, text, d) { m.told = text; m.paper = d; m.link = d.link; m.t = now(); }
+  function tellEffects() {
+    const m = mine, t = now(), text = JSON.stringify(m.want), moved = !!m.paper && m.link !== N().link;   // (reconnected: say it again)
+    const due = text !== m.told ? !(idle() && line.jobs.some(j => j.off)) : moved && !idle();   // ("all off" on its way says it already)
+    if (due && !m.sending && !stuck() && line.jobs.length < MANY && t - m.failT > 3) {
+      m.sending = true;
+      order({ on: m.want }).then((d) => { m.sending = false; heard(m, text, d); },
+        (e) => { m.sending = false; if (!(e instanceof Stale)) m.failT = now(); });   // (Stale: the next tick knows better)
+    } else if (telling() && t - m.t > REPEAT) repeat();
   }
-  async function send(what) {
-    const at = here();
-    if (!at) return;
-    const d = await C().paper('/order', Object.assign({ do: what }, at)), h = here();
-    if (!h || !same(h, at) || h.id !== at.id) return;
-    N().event({ k: 'order', s: d.s, g: d.g });
-    const paper = JSON.parse(d.s);
-    obey(paper, self, 'you');
-    return { at, s: d.s, g: d.g };
-  }
-  function tellEffects(at) {
-    const t = now(), text = JSON.stringify(want), moved = !!toldAt && toldAt.id !== at.id;
-    // another game: nothing is on there. The same one with a new number (reconnected): say it again
-    if (toldAt && !same(toldAt, at)) { want = {}; told = '{}'; toldAt = toldPaper = null; return; }
-    if ((text !== told || (moved && !idle())) && !sending && t - failT > 3) {
-      sending = true;
-      if (moved) { self.onN = self.onceN = 0; }
-      order({ on: want }).then((d) => {
-        sending = false;
-        if (d) { told = text; toldAt = d.at; toldPaper = d; toldT = now(); }
-      }, () => { sending = false; failT = now(); });
-    } else if (toldPaper && told !== '{}' && told && t - toldT > REPEAT) repeat();
-  }
+  // (what I have turned off isn't said again, even while the cloud server is away: then it ends by itself, see SILENT)
+  const telling = () => !!mine.paper && mine.told !== '{}' && !idle() && mine.link === N().link;
   function repeat() {
-    toldT = now();
-    N().event({ k: 'order', s: toldPaper.s, g: toldPaper.g });
+    mine.t = now();
+    N().event({ k: 'order', s: mine.paper.s, g: mine.paper.g });
   }
 
   // G.Net calls these: on every tick in a game, and when somebody joined
   function tick() {
     const at = here();
-    if (!at) { todo = []; timed = []; return; }
+    if (!at) { todo = []; timed = []; effects.clear(); return; }
     run();
+    if (!here()) return;                  // (kicked)
     if (!C()) return;
     if (C().has('tester') || C().has('admin')) wantPass(at);
-    if (C().has('admin')) tellEffects(at);
-    else if (toldAt) { want = {}; told = '{}'; toldAt = toldPaper = null; effects.delete(at.id); }
+    if (C().has('admin')) { next(); tellEffects(); }
+    else if (mine.paper || !idle() || line.jobs.length) { close('Not done: your login has ended.'); effects.delete(at.id); }
   }
   function greet() {
     const at = here();
     if (!at) return;
-    if (pass && same(pass.at, at) && pass.at.id === at.id) N().event({ k: 'pass', s: pass.s, g: pass.g });
-    if (toldPaper && told && told !== '{}' && same(toldAt, at) && toldAt.id === at.id) repeat();
+    if (passFor(at)) showPass();
+    if (telling()) repeat();
   }
   // may somebody with these grants wear this item? (An admin may wear what testers do.)
   const allowed = (grant, grants) => !!grants && (grants.includes(grant) || (grant === 'tester' && grants.includes('admin')));
 
   return {
-    onEvent, tick, greet, rules, keys, frozen, draw, bigText, set, off, order, allowed, check, current, describe,
-    get want() { return want; },
+    onEvent, tick, greet, left, linked, rules, keys, frozen, draw, bigText, set, off, order, ticket, still, Stale, allowed, check, current, describe,
+    get want() { return mine.want; },
     get timed() { return timed.map(q => q.b); },
-    get failing() { return now() - failT < 3; },
+    get failing() { return now() - mine.failT < 3; },
   };
 })();

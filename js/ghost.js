@@ -205,16 +205,17 @@ G.Ghosts = (function () {
     delete cache.best[list[0].key];
     return true;
   }
-  const size = () => Object.keys(cache.best).reduce((n, key) => n + key.length + cache.best[key].length + 6, 0);
+  const cost = (key, text) => key.length + text.length + 6;
+  const size = () => Object.keys(cache.best).reduce((n, key) => n + cost(key, cache.best[key]), 0);
   function save() {
     while (size() > MAX_ALL && dropOne());
-    G.Store.set('ghosts', cache);
+    let kept = G.Store.set('ghosts', cache);
     // the browser's storage is full: fewer ghosts, so your progress still fits
-    for (let i = 0; i < 6 && G.Store.failed(); i++) {
+    for (let i = 0; i < 6 && !kept && G.Store.available() && !G.Store.pending('ghosts'); i++) {
       const half = size() / 2;
       while (size() > half && dropOne());
       if (i === 5) cache = { best: {} };
-      G.Store.set('ghosts', cache);
+      kept = G.Store.set('ghosts', cache);
     }
   }
   function put(key, text) {
@@ -223,24 +224,34 @@ G.Ghosts = (function () {
     s[key] = text;
   }
   function reset() { cache = { best: {} }; read = {}; G.Store.set('ghosts', cache); }
-  // from a saves file: the faster of the two, if it is for a level as it is here
-  function merge(raw) {
-    const from = raw && typeof raw === 'object' && raw.best;
-    if (!from || typeof from !== 'object') return false;
-    let got = false;
-    for (const key of Object.keys(from).slice(0, MAX_KEYS)) {
+  G.Store.holds(() => { cache = null; read = {}; });
+  // From a saves file: the faster of the two, if it is for a level as it is here. Yours never make room for them (only a
+  // new run of your own throws out old ones: save). -> { came: how many, left: how many are over the limit (MAX_ALL,
+  // MAX_KEYS), full: the browser's storage has no room for them: then none come in }
+  function bring(raw) {
+    const got = { came: 0, left: 0, full: false }, from = raw && typeof raw === 'object' && raw.best;
+    if (!from || typeof from !== 'object') return got;
+    const keys = Object.keys(from), before = Object.assign({}, store().best);
+    let all = size();
+    got.left = Math.max(0, keys.length - MAX_KEYS);
+    for (const key of keys.slice(0, MAX_KEYS)) {
       const lv = levelOf(key), g = lv && decode(from[key], lv);
       if (!g) continue;
-      const mine = decode(stored(key), lv);
+      const had = stored(key), mine = decode(had, lv);
       if (mine && mine.t <= g.t) continue;
-      put(key, encode(g, lv));                        // (written again: nothing of the file's own text)
-      got = true;
+      const text = encode(g, lv), more = cost(key, text) - (had === null ? 0 : cost(key, had));   // (written again: nothing of the file's own text)
+      if (more > 0 && all + more > MAX_ALL) { got.left++; continue; }
+      put(key, text);
+      all += more; got.came++;
     }
-    if (got) save();
-    return got;
+    if (!got.came || G.Store.set('ghosts', cache) || !G.Store.available()) return got;
+    cache.best = before;
+    G.Store.set('ghosts', cache);
+    return { came: 0, left: 0, full: true };
   }
+  const merge = (raw) => { const g = bring(raw); return g.full ? 'full' : g.came > 0; };   // (as the others' merge)
   const all = () => ({ best: Object.assign({}, store().best) });
-  G.SaveFile.addRecords('ghosts', { all, merge, reset });
+  G.SaveFile.addRecords('ghosts', { all, merge, reset, bring });
 
   // ---------- recording and playing (looks at every run) ----------
   const fits = (S) => !S.fromEditor && !S.run.midStart && isKey(S.key) && !(S.mode && S.mode.noProgress);

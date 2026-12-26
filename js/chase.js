@@ -37,10 +37,11 @@ G.Chase = (function () {
         if (Math.abs(p.x - m.x0) <= 1 && Math.abs(p.y - m.y0) <= 1) return;
         m.wait = c.delay;
       }
-      dt *= G.Settings.speed;
+      const rules = S.world.settings;                      // (G.Settings with a patch's, a game's or an admin's laid over)
+      dt *= rules.speed;
       if (m.wait > 0) m.wait -= dt; else m.x += c.speed * C * dt;
       m.x = Math.max(m.x, p.x - c.maxBehind * C);
-      if (G.Settings.invincible) m.x = Math.min(m.x, p.x);   // (it stays at your back)
+      if (rules.invincible) m.x = Math.min(m.x, p.x);   // (it stays at your back)
       else if (p.x + c.FORGIVE * C < m.x) p.die(S.world);
     },
     // (no stop: practice begins its next run from there, and start clears this)
