@@ -10,7 +10,6 @@
 //            after: seconds this block waits (0 to 10), in every block
 //            Instead of a number: 'dir', 'force' and 'time' are what the panel has set, 'x' and 'y' where you are
 //   hammer   true: the Ban Hammer can do it to whoever it hits
-//   calm     true: "everyone" can be you too (for things that help)
 //
 // TO ADD A BLOCK: a line in BLOCKS, and what it does in js/passes.js (once() or the timed ones). Older
 // pages leave out blocks they don't know.
@@ -34,7 +33,7 @@ G.Moves = (function () {
     { id: 'freeze', name: 'Freeze', hammer: true, note: 'For the time set above.', do: [['freeze', { secs: 'time' }]] },
     { id: 'bring', name: 'Bring to me', note: 'Only who is in the same room.', do: [['bring', { x: 'x', y: 'y' }]] },
     { id: 'reverse', name: 'Reverse', hammer: true, note: 'Left is right, for the time set above.', do: [['reverse', { secs: 'time' }]] },
-    { id: 'god', name: 'Invincible', calm: true, note: 'For the time set above.', do: [['rules', { invincible: true, secs: 'time' }]] },
+    { id: 'god', name: 'Invincible', note: 'For the time set above.', do: [['rules', { invincible: true, secs: 'time' }]] },
     { id: 'kick', name: 'Kick', hammer: true, note: 'Out of this game. In public ones they can\'t come back.', do: [['kick', {}]] },
     { id: 'moonshot', name: 'Moonshot', hammer: true, note: 'Straight up, and a long way down.',
       do: [['shake', {}], ['push', { deg: 90, force: 3 }], ['rules', { gravity: 0.25, secs: 10 }]] },

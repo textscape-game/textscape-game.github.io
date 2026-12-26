@@ -361,7 +361,7 @@ G.Party = (function () {
   }
   // missed: seconds this page stood still (a hidden tab)
   function checkRace(dt, missed) {
-    const s = S(), me = race.me, list = [...race.racers.values()];
+    const me = race.me, list = [...race.racers.values()];
     // neither a pause nor a hidden tab stops the race's clock
     if (me.state === 'run') race.extra += missed + (G.Game.scene !== 'play' ? dt : 0);
     if (N().status === 'on' || !N().inGame) {   // (while reconnecting nobody is known)

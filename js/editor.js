@@ -5,7 +5,7 @@ G.Editor = (function () {
   const MAX_W = 400, MAX_H = 200, MAX_CELLS = 600000;   // (cells: of all rooms of a level that comes from outside)
   // The view: camX/camY is the map cell (fractions allowed) at the view's top-left, and each map
   // cell is drawn zoom times its normal size. The camera may go MARGIN cells past the room's edges.
-  const MAX_ZOOM = 2, ZOOM_STEP = Math.pow(2, 1 / 4), MARGIN = 3;
+  const MAX_ZOOM = 2, MARGIN = 3;
   const WHEEL_STEP = 50;   // wheel movement (pixels) per zoom step; a mouse notch is about 100
   const WIND = CFG.OBJ.WIND_FORCE, isWind = (ch) => ch === 'u' || ch === '{' || ch === '}';
   const isKey = (ch) => ch === 'k' || ch === '=', std = (ch) => G.Level.numStd(ch);   // (std: the number that isn't written down; 0: none, or a portal)

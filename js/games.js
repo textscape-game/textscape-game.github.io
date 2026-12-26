@@ -214,7 +214,7 @@ G.Games = (function () {
   // "that doesn't count": the state again, so they see it too
   function answer() { if (clock - g.answered > 0.3) { g.answered = clock; tell(); } }
 
-  function referee(dt) {
+  function referee() {
     if (clock < g.resync) return;
     const was = snap();
     let changed = false;
@@ -370,7 +370,7 @@ G.Games = (function () {
     }
     if (on) {
       checkRef();
-      if (isRef()) referee(dt);
+      if (isRef()) referee();
       else if (g.left <= 0 && clock - g.heard > T.REF_QUIET) end();   // (nobody says that it's over)
     }
   }
